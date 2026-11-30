@@ -60,10 +60,10 @@ AI 会引导你完成初始化。如果你希望提前准备好信息，按下�
 3. 左侧选择 **API 访问令牌**
 4. 点击 **新建令牌**，填写名称后复制生成的 token
 
-token 格式通常以 `afxp-` 开头，例如：
+公有云令牌通常以 `afxp_` 或 `afs-` 开头，私有化部署令牌可以以 `afpp_` 开头，例如：
 
 ```text
-afxp-xxxxxxxxxxxxxxxxxxxx
+afxp_xxxxxxxxxxxxxxxxxxxx
 ```
 
 ### 2. 获取 Apifox 项目 ID
@@ -77,7 +77,7 @@ afxp-xxxxxxxxxxxxxxxxxxxx
 把上面两项告诉 AI，例如用自然语言描述（推荐）：
 
 ```text
-/apifox-skill 我的 token 是 afxp-xxx，新增项目：my-project id：123456
+/apifox-skill 我的 token 是 afxp_xxx，新增项目：my-project id：123456
 ```
 
 如果 token 已经配置过，只需告诉 AI 新增项目即可：
@@ -89,13 +89,13 @@ afxp-xxxxxxxxxxxxxxxxxxxx
 或者使用完整参数：
 
 ```text
-/apifox-skill --token=afxp-xxx --project-id=123456 --project-name=orders -y
+/apifox-skill --token=afxp_xxx --project-id=123456 --project-name=orders -y
 ```
 
 多项目可以重复 `--project-id`：
 
 ```text
-/apifox-skill --token=afxp-xxx \
+/apifox-skill --token=afxp_xxx \
   --project-id=123456 --project-name=orders \
   --project-id=789012 --project-name=payments \
   -y
@@ -105,7 +105,8 @@ afxp-xxxxxxxxxxxxxxxxxxxx
 
 ```json
 {
-  "token": "afxp-xxxxxxxxxxxxxxxxxxxx",
+  "token": "afxp_xxxxxxxxxxxxxxxxxxxx",
+  "baseUrl": "https://api.apifox.com",
   "projects": [
     { "id": "123456", "name": "orders" },
     { "id": "789012", "name": "payments" }
@@ -127,7 +128,7 @@ afxp-xxxxxxxxxxxxxxxxxxxx
 
    ```json
    {
-     "token": "afxp-你的实际token",
+     "token": "afxp_你的实际token",
      "projects": [{ "id": "123456", "name": "my-project" }]
    }
    ```
@@ -149,6 +150,16 @@ afxp-xxxxxxxxxxxxxxxxxxxx
 ```
 
 AI 会自动拉取、读取接口文档，然后生成代码。
+
+### 私有化部署
+
+初始化时添加 Apifox Open API 的基址，例如：
+
+```bash
+node scripts/init.mjs --token=afpp_xxx --base-url=http://apifox.example.com --project-id=123456 --project-name=orders -y
+```
+
+`baseUrl` 会保存在被忽略的 `config.json` 中。已有配置也可以手工加入 `"baseUrl": "http://apifox.example.com"`；临时覆盖可使用 `APIFOX_API_BASE_URL`。如果部署只提供 HTTP，请显式使用 `http://`。
 
 ## 常用提示词示例
 

@@ -38,17 +38,18 @@ node "${CLAUDE_SKILL_DIR}/scripts/read-config.mjs"
 
 - 如果已经是 `--token=... --project-id=...` 等标准参数格式，直接透传给 `init.mjs`。
 - 如果是自然语言（例如「我的 token 是 afxp-xxx，新增项目：my-project id：123456」），必须先从文本中提取以下信息：
-  1. **token**：匹配 `afxp-` 或 `afs-` 开头的字符串。
+  1. **token**：匹配 `afxp_`、`afs-` 或私有化部署的 `afpp_` 开头的字符串。
   2. **项目 ID**：匹配纯数字。
   3. **项目名称**：提取「新增项目：」或「项目名」后面的名称；未提供时使用 `project-{id}`。
   4. 多个项目时，按同样的方式提取每一组 `id` 和 `name`。
 - 提取完成后，拼成标准参数格式再运行 `init.mjs`。
 
-若 `$ARGUMENTS` 为空，使用 `AskUserQuestion` 依次收集：
+私有化部署还需提取或询问 Apifox Open API 基址，并传给 `init.mjs --base-url=...`。若 `$ARGUMENTS` 为空，使用 `AskUserQuestion` 依次收集：
 
 1. Apifox API 访问令牌
 2. 项目 ID（纯数字，多个用逗号分隔）
 3. 每个项目的名称（可选，用于区分多项目）
+4. 私有化部署的 Apifox Open API 基址（可选，公有云无需提供）
 
 然后拼成参数并运行：
 

@@ -30,11 +30,13 @@ function nextValue(argv, i, flag) {
 }
 
 function parseArgs(argv) {
-  const out = { token: "", projectIds: [], projectNames: [], yes: false, help: false };
+  const out = { token: "", baseUrl: "", projectIds: [], projectNames: [], yes: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--token") out.token = nextValue(argv, i++, "--token");
     else if (a.startsWith("--token=")) out.token = a.slice(8);
+    else if (a === "--base-url") out.baseUrl = nextValue(argv, i++, "--base-url");
+    else if (a.startsWith("--base-url=")) out.baseUrl = a.slice(11);
     else if (a === "--project-id") out.projectIds.push(nextValue(argv, i++, "--project-id"));
     else if (a.startsWith("--project-id=")) out.projectIds.push(a.slice(13));
     else if (a === "--project-name") out.projectNames.push(nextValue(argv, i++, "--project-name"));
@@ -55,6 +57,7 @@ Usage:
 
 Options:
   --token=<t>          Apifox access token
+  --base-url=<url>     Apifox Open API base URL (private deployment)
   --project-id=<id>     Apifox project id (digits, repeatable)
   --project-name=<n>    Optional human-readable name for the preceding project id (repeatable)
   -y, --yes            Skip confirmation prompt
@@ -126,6 +129,7 @@ async function main() {
     if (!args.yes) {
       log("\n即将写入以下配置：");
       log(`  token: ${maskToken(token)}`);
+      log(`  baseUrl: ${args.baseUrl || "https://api.apifox.com"}`);
       log(`  projects:`);
       for (const p of projects) log(`    - ${p.id}: ${p.name}`);
       log(`  路径: ${CONFIG_PATH}`);
@@ -137,7 +141,7 @@ async function main() {
     }
 
     // 5. write
-    writeConfig({ token, projects });
+    writeConfig({ token, projects, ...(args.baseUrl ? { baseUrl: args.baseUrl } : {}) });
 
     log("\n✅ config.json 已写入。");
     log(`路径：${CONFIG_PATH}`);

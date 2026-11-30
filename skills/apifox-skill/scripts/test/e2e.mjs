@@ -108,6 +108,15 @@ try {
     assert.strictEqual(cfg.token, "afxp_valid_project_token");
   }
 
+  // 5b. private deployment token and base URL accepted
+  {
+    const cfg = writeConfig({ token: "afpp_private_token", baseUrl: "http://127.0.0.1:8080", projects: [{ id: "111111", name: "orders" }] });
+    assert.strictEqual(cfg.token, "afpp_private_token");
+    assert.strictEqual(readConfig().baseUrl, "http://127.0.0.1:8080");
+    assert.throws(() => writeConfig({ token: "afxp_xxxxxxxxxxxxxxxxxxxx", projects: [{ id: "111111" }] }), /占位符/);
+    assert.throws(() => writeConfig({ token: "afpp_private_token", baseUrl: "file:///tmp/apifox", projects: [{ id: "111111" }] }), /baseUrl/);
+  }
+
   // 6. fetch project via mock Apifox API
   const { server, url } = await startMockServer();
   try {

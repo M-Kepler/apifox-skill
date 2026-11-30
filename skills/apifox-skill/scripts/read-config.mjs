@@ -28,6 +28,7 @@ console.log(JSON.stringify({
   status: "ready",
   configPath: CONFIG_PATH,
   tokenPreview: `${result.config.token.slice(0, 6)}…${result.config.token.slice(-4)}`,
+  baseUrl: process.env.APIFOX_API_BASE_URL || result.config.baseUrl || "https://api.apifox.com",
   projectCount: result.config.projects.length,
   projects: result.config.projects,
 }, null, 2));

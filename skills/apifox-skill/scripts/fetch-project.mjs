@@ -73,7 +73,7 @@ async function main() {
   }
 
   console.log(`正在拉取项目 ${project.name}(${project.id}) 的接口文档...`);
-  const spec = await exportProjectOpenAPI({ projectId: project.id, token: cfg.token });
+  const spec = await exportProjectOpenAPI({ projectId: project.id, token: cfg.token, baseUrl: process.env.APIFOX_API_BASE_URL || cfg.baseUrl });
   const { original, index, metadata } = writeProjectCache(project.id, spec);
 
   console.log("✅ 拉取完成");

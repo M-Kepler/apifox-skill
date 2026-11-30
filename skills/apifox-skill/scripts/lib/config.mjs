@@ -25,6 +25,7 @@ const PLACEHOLDERS = new Set([
   "your_apifox_token_here",
   "YOUR_APIFOX_ACCESS_TOKEN",
   "afs-xxxxxxxxxxxxxxxxxxxx",
+  "afxp_xxxxxxxxxxxxxxxxxxxx",
 ]);
 
 /**
@@ -53,7 +54,7 @@ export function validateConfig(cfg) {
   if (!cfg || typeof cfg !== "object") {
     throw new Error("config.json 必须是 JSON 对象");
   }
-  const { token, projects } = cfg;
+  const { token, projects, baseUrl } = cfg;
 
   if (typeof token !== "string" || token.trim() === "") {
     throw new Error("config.json 缺少 token 或 token 为空");
@@ -61,8 +62,8 @@ export function validateConfig(cfg) {
   if (PLACEHOLDERS.has(token) || token.includes("<")) {
     throw new Error("config.json 中的 token 仍是占位符，请先运行初始化");
   }
-  if (!/^(afs-|afxp_)/.test(token)) {
-    throw new Error("token 格式无效：Apifox 访问令牌应以 afs- 或 afxp_ 开头");
+  if (!/^(afs-|afxp_|afpp_)/.test(token)) {
+    throw new Error("token 格式无效：Apifox 访问令牌应以 afs-、afxp_ 或 afpp_ 开头");
   }
 
   if (!Array.isArray(projects) || projects.length === 0) {
@@ -71,8 +72,20 @@ export function validateConfig(cfg) {
 
   projects.forEach(validateProject);
 
+  if (baseUrl !== undefined) {
+    try {
+      const url = new URL(baseUrl);
+      if (!(["http:", "https:"].includes(url.protocol)) || url.username || url.password || url.search || url.hash) {
+        throw new Error();
+      }
+    } catch {
+      throw new Error("baseUrl 必须是有效的 http(s) 地址，且不能包含账号、查询参数或片段");
+    }
+  }
+
   return {
     token,
+    ...(baseUrl === undefined ? {} : { baseUrl: new URL(baseUrl).toString().replace(/\/$/, "") }),
     projects: projects.map((p) => ({
       id: String(p.id),
       name: typeof p.name === "string" && p.name.trim() !== "" ? p.name.trim() : `project-${p.id}`,
@@ -112,7 +125,7 @@ export function checkConfig() {
 
 /**
  * Write config.json atomically with backup.
- * @param {{ token: string, projects: Array<{id: string, name?: string}> }} cfg
+ * @param {{ token: string, baseUrl?: string, projects: Array<{id: string, name?: string}> }} cfg
  */
 export function writeConfig(cfg) {
   const normalized = validateConfig(cfg);
