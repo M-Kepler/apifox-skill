@@ -8,7 +8,7 @@
  *   node fetch-project.mjs --project-name=orders
  *   node fetch-project.mjs --project-id=123456 --refresh
  *
- * Reads token from config.json.
+ * Reads connection settings from environment variables.
  */
 
 import { readConfig, findProject } from "./lib/config.mjs";
@@ -45,7 +45,7 @@ Usage:
 
 Options:
   --project-id=<id>     Apifox project id (pure digits)
-  --project-name=<name>  Find project by name from config.json
+  --project-name=<name>  Match the configured project's generated name
   --refresh            Force re-fetch even if cache exists
   -h, --help           Show this help`);
 }
@@ -73,7 +73,7 @@ async function main() {
   }
 
   console.log(`正在拉取项目 ${project.name}(${project.id}) 的接口文档...`);
-  const spec = await exportProjectOpenAPI({ projectId: project.id, token: cfg.token, baseUrl: process.env.APIFOX_API_BASE_URL || cfg.baseUrl });
+  const spec = await exportProjectOpenAPI({ projectId: project.id, token: cfg.token, baseUrl: cfg.baseUrl });
   const { original, index, metadata } = writeProjectCache(project.id, spec);
 
   console.log("✅ 拉取完成");

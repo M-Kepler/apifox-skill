@@ -49,7 +49,7 @@ Usage:
 
 Options:
   --project-id=<id>     Apifox project id
-  --project-name=<name>  Find project by name from config.json
+  --project-name=<name>  Match the configured project's generated name
   --index              Output lightweight index instead of full spec
   --path=<path>        Output only the specified path from the spec
   -h, --help           Show this help`);
