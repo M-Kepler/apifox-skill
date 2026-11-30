@@ -18,7 +18,8 @@ const TMP = mkdtempSync(path.join(os.tmpdir(), "apifox-skill-e2e-"));
 process.env.CLAUDE_SKILL_DIR = TMP;
 
 const { writeConfig, readConfig, checkConfig, findProject } = await import("../lib/config.mjs");
-const { exportProjectOpenAPI } = await import("../lib/apifox.mjs");
+const { exportProjectOpenAPI, listProjectEnvironments } = await import("../lib/apifox.mjs");
+const { runRequest } = await import("../lib/request.mjs");
 const { writeProjectCache, readProjectCache, readProjectIndex, hasProjectCache, listCachedProjects } = await import("../lib/cache.mjs");
 
 function startMockServer() {
@@ -30,8 +31,10 @@ function startMockServer() {
         get: {
           operationId: "listUsers",
           summary: "List users",
+          parameters: [{ name: "X-Api-Key", in: "header", example: "{{api-key}}" }],
           responses: { "200": { description: "OK" } },
         },
+        post: { summary: "Create user", parameters: [{ name: "X-Api-Key", in: "header", example: "{{api-key}}" }], responses: { "200": { description: "OK" } } },
       },
       "/orders": {
         get: {
@@ -45,6 +48,17 @@ function startMockServer() {
 
   return new Promise((resolve) => {
     const server = createServer((req, res) => {
+      if (req.url === "/api/v1/projects/111111/environments") {
+        const address = server.address();
+        res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
+        res.end(JSON.stringify({ success: true, data: [{ id: 1, name: "dev", baseUrl: `http://127.0.0.1:${address.port}`, variables: [{ name: "api-key", value: "test-secret" }] }] }));
+        return;
+      }
+      if (req.url === "/users" && (req.method === "GET" || req.method === "POST")) {
+        res.writeHead(req.headers["x-api-key"] === "test-secret" ? 200 : 401, { "Content-Type": "application/json", "Connection": "close" });
+        res.end(JSON.stringify({ ok: req.headers["x-api-key"] === "test-secret" }));
+        return;
+      }
       if (req.url?.startsWith("/api/v1/projects/") && req.url?.endsWith("/export-openapi")) {
         res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
         res.end(JSON.stringify(spec));
@@ -123,6 +137,16 @@ try {
     process.env.APIFOX_API_BASE_URL = url;
     const spec = await exportProjectOpenAPI({ projectId: "111111", token: "afs-test-token-123" });
     assert.strictEqual(spec.info.title, "Orders API");
+
+    const environments = await listProjectEnvironments({ projectId: "111111", token: "afs-test-token-123" });
+    const result = await runRequest({ spec, environments, environmentName: "dev", method: "GET", path: "/users" });
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(result.data, { ok: true });
+    await assert.rejects(() => runRequest({ spec, environments, environmentName: "dev", method: "GET", path: "/missing" }), /文档中不存在/);
+    await assert.rejects(() => runRequest({ spec, environments: [{ ...environments[0], variables: [] }], environmentName: "dev", method: "GET", path: "/users" }), /环境变量未配置/);
+    await assert.rejects(() => runRequest({ spec, environments, environmentName: "dev", method: "POST", path: "/users" }), /--allow-write/);
+    const posted = await runRequest({ spec, environments, environmentName: "dev", method: "POST", path: "/users", body: "{}", allowWrite: true });
+    assert.strictEqual(posted.status, 200);
 
     const { metadata } = writeProjectCache("111111", spec);
     assert.strictEqual(metadata.title, "Orders API");

@@ -1,6 +1,6 @@
 # apifox-skill
 
-一个遵循 [Agent Skills](https://github.com/vercel-labs/skills) 开放标准的 Agent 技能，**直接替代 apifox-mcp-server**：通过 Apifox Open API 拉取项目接口文档，缓存在本地，让 AI 直接读取、搜索、生成代码。无需再注册单独的 MCP server，**用户也无需手动执行任何 node 脚本**。
+一个遵循 [Agent Skills](https://github.com/vercel-labs/skills) 开放标准的 Agent 技能：通过 Apifox Open API 读取接口文档，并使用项目中配置的环境调用接口。无需另行注册 MCP server；AI 可代为执行脚本。
 
 ## 设计要点
 
@@ -9,6 +9,7 @@
 - **任意终端**：通过 `npx skills add` 安装后，任何 AI 终端都能使用同一套配置
 - **斜杠命令驱动**：用户输入 `/apifox-skill`，AI 自动完成初始化、拉取、读取
 - **本地缓存**：接口文档拉取后缓存在 `data/cache/`，避免重复请求
+- **接口调用**：使用指定 Apifox 环境调用文档中的接口，返回状态码和响应；默认只允许只读方法
 - **安全**：`config.json` 和缓存已加入 `.gitignore`，不会被提交
 
 ## 安装
@@ -159,7 +160,19 @@ AI 会自动拉取、读取接口文档，然后生成代码。
 node scripts/init.mjs --token=afpp_xxx --base-url=http://apifox.example.com --project-id=123456 --project-name=orders -y
 ```
 
-`baseUrl` 会保存在被忽略的 `config.json` 中。已有配置也可以手工加入 `"baseUrl": "http://apifox.example.com"`；临时覆盖可使用 `APIFOX_API_BASE_URL`。如果部署只提供 HTTP，请显式使用 `http://`。
+`baseUrl` 会保存在被忽略的 `config.json` 中。已有配置也可以手工加入 `"baseUrl": "http://apifox.example.com"`；临时覆盖可使用 `APIFOX_API_BASE_URL`。如果部署只提供 HTTP，请显式使用 `http://`。该地址用于读取 Apifox 文档和环境，实际业务请求地址由所选环境决定。
+
+### 调用接口
+
+例如让 AI「用 Jason.Huang 开发环境调用 345162 项目的查询阅读器字体列表接口」，或直接运行：
+
+```bash
+node scripts/run-request.mjs --project-id=345162 --environment="Jason.Huang 开发环境" --method=GET --path=/ugreen/v1/ebook/fonts
+```
+
+命令每次实时读取 OpenAPI 和环境配置，仅允许调用文档中定义的方法和路径。`GET`、`HEAD` 可直接调用；`POST`、`PUT`、`PATCH`、`DELETE` 还需显式传入 `--allow-write`。路径参数可用 `--path-param=book_id=123`，查询参数可重复使用 `--query=name=value`，JSON 请求体从 `--body-file=body.json` 读取。非文本响应不会在终端输出字节内容。
+
+在 Windows Git Bash 下，`--path=/...` 可能被 MSYS 改写；可在命令前加 `MSYS_NO_PATHCONV=1`。
 
 ## 常用提示词示例
 
@@ -197,6 +210,7 @@ apifox-skill/
             ├── fetch-project.mjs   # 拉取项目接口文档并缓存
             ├── read-project.mjs    # 读取缓存的接口文档
             ├── refresh-project.mjs # 刷新缓存
+            ├── run-request.mjs     # 按环境调用接口
             ├── lib/
             │   ├── config.mjs      # config.json 读写校验
             │   ├── apifox.mjs      # Apifox Open API 客户端

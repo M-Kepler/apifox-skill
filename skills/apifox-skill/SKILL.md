@@ -1,6 +1,6 @@
 ---
 name: apifox-skill
-description: "Use when the user wants to read, search, or generate code from Apifox API documentation. Automatically fetches and caches OpenAPI specs from Apifox projects and exposes endpoints, schemas, and examples. Trigger on mentions of Apifox, 接口文档, API文档, project-id, 刷新接口文档, or generating models/code from Apifox."
+description: "Use when the user wants to read Apifox API documentation or call a documented endpoint using a named Apifox environment. Fetches OpenAPI specs, exposes endpoints and schemas, and runs requests. Trigger on Apifox, 接口文档, API文档, 调用接口, or generating models/code from Apifox."
 disable-model-invocation: true
 allowed-tools: Bash(node *)
 argument-hint: "[--token=xxx] [--project-id=123] [--project-id=456] [--project-name=orders]"
@@ -18,6 +18,7 @@ argument-hint: "[--token=xxx] [--project-id=123] [--project-id=456] [--project-n
 - `scripts/fetch-project.mjs`：拉取并缓存项目接口文档
 - `scripts/read-project.mjs`：读取缓存的接口文档
 - `scripts/refresh-project.mjs`：强制刷新缓存
+- `scripts/run-request.mjs`：使用 Apifox 环境调用文档中的接口并输出响应
 
 ## 斜杠命令 `/apifox-skill`
 
@@ -83,6 +84,7 @@ AI 转换后：--token=afxp-xxx --project-id=123456 --project-name=my-project -y
 - 「列出 payments 项目的所有接口」
 - 「读取 orders 项目 /users 路径的接口定义」
 - 「刷新 orders 项目的接口文档缓存」
+- 「用开发环境调用 orders 项目的 GET /users 接口」
 
 ## AI 自动驱动流程
 
@@ -131,6 +133,20 @@ AI 自动执行：
 node "${CLAUDE_SKILL_DIR}/scripts/refresh-project.mjs" --project-name=orders
 ```
 
+### 示例 5：使用指定环境调用接口
+
+先确认项目和环境名称、HTTP 方法、路径。默认只执行 `GET` 或 `HEAD`；对 `POST`、`PUT`、`PATCH`、`DELETE`，必须有用户对该操作的明确授权，才传入 `--allow-write`。脚本只调用 OpenAPI 中定义的路径，不输出访问令牌或环境变量值。
+
+```bash
+node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
+  --project-id=345162 --environment="Jason.Huang 开发环境" \
+  --method=GET --path=/ugreen/v1/ebook/fonts
+```
+
+路径参数用 `--path-param=book_id=123`，查询参数用可重复的 `--query=name=value`。JSON 请求体从 `--body-file` 读取，避免在命令行传入敏感内容。返回 HTTP 状态、耗时、内容类型及响应体；非文本响应不输出字节内容。不要把令牌、请求头变量或敏感请求体粘贴到回复或日志。
+
+私有化部署在 `config.json` 中配置 `baseUrl`，例如 `http://apifox.example.com`；也可用 `APIFOX_API_BASE_URL` 临时覆盖。此地址是 **Apifox Open API 地址**，业务请求地址从所选环境读取。Git Bash 中以 `/` 开头的 `--path` 可能被 MSYS 改写，使用 `MSYS_NO_PATHCONV=1`。
+
 ## 项目匹配规则
 
 `--project-name` 支持：
@@ -175,6 +191,7 @@ orders 项目有哪些 POST 接口
     ├── fetch-project.mjs   # 拉取项目接口文档并缓存
     ├── read-project.mjs    # 读取缓存的接口文档
     ├── refresh-project.mjs # 刷新缓存
+    ├── run-request.mjs     # 按环境调用接口
     ├── lib/
     │   ├── config.mjs      # config.json 读写校验
     │   ├── apifox.mjs      # Apifox Open API 客户端

@@ -66,6 +66,20 @@ export async function exportProjectOpenAPI({ projectId, token, baseUrl = default
   return res.json();
 }
 
+/** Read the project's configured environments without exposing their variables in logs. */
+export async function listProjectEnvironments({ projectId, token, baseUrl = defaultBaseUrl(), timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  const url = new URL(`/api/v1/projects/${projectId}/environments`, baseUrl);
+  const res = await fetchWithTimeout(url, { headers: authHeaders(token), timeoutMs });
+  if (!res.ok) {
+    throw new Error(`读取 Apifox 环境失败 (${res.status} ${res.statusText})`);
+  }
+  const result = await res.json();
+  if (!result.success || !Array.isArray(result.data)) {
+    throw new Error("Apifox 环境响应格式无效");
+  }
+  return result.data;
+}
+
 /**
  * POST /api/v1/docs-sites/{siteId}/export-mcp-data
  *
