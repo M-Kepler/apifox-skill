@@ -67,6 +67,7 @@ async function fixture(run, mode = "normal") {
     bodies: [],
   };
   if (mode === "first") delete state.spec.components;
+  if (typeof mode === "object") mode.before?.(state.spec);
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.url.endsWith("/export-openapi")) {
@@ -104,6 +105,24 @@ async function fixture(run, mode = "normal") {
       }
       const input = JSON.parse(payload.input);
       const previous = state.spec.components?.schemas ?? {};
+      const methods = new Set([
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "options",
+        "head",
+        "trace",
+      ]);
+      const endpoints = Object.entries(input.paths).flatMap(([url, item]) =>
+        Object.keys(item)
+          .filter((method) => methods.has(method))
+          .map((method) => ({ url, method })),
+      );
+      const endpointUpdated = endpoints.filter(({ url, method }) =>
+        Object.hasOwn(state.spec.paths[url] ?? {}, method),
+      ).length;
       const schemaCreated = Object.keys(input.components.schemas).filter(
         (name) => !Object.hasOwn(previous, name),
       ).length;
@@ -131,12 +150,12 @@ async function fixture(run, mode = "normal") {
         schemaUpdated:
           Object.keys(input.components.schemas).length - schemaCreated,
         schemaFailed: mode === "partial" ? 1 : 0,
-        endpointCreated: 0,
-        endpointUpdated: 0,
+        endpointCreated: endpoints.length - endpointUpdated,
+        endpointUpdated,
         endpointFailed: 0,
       };
       if (mode === "counter") counters.schemaUpdated = 0;
-      if (Object.keys(input.paths).length) counters.endpointUpdated = 1;
+      if (typeof mode === "object") mode.after?.(state.spec, input);
       if (mode === "endpointCounter") counters.endpointUpdated = 0;
       res.end(
         JSON.stringify({
@@ -418,11 +437,14 @@ test("CLI falls back to the skill .env and keeps process variables first", async
   fixture(async (options, state) => {
     const input = path.join(options.workDir, "input.json");
     writeFileSync(input, JSON.stringify(source));
-    writeFileSync(path.join(options.workDir, ".env"), [
-      "APIFOX_API_KEY=afs-file-token",
-      "APIFOX_PROJECT_ID=123",
-      `APIFOX_API_BASE_URL=${options.baseUrl}`,
-    ].join("\n"));
+    writeFileSync(
+      path.join(options.workDir, ".env"),
+      [
+        "APIFOX_API_KEY=afs-file-token",
+        "APIFOX_PROJECT_ID=123",
+        `APIFOX_API_BASE_URL=${options.baseUrl}`,
+      ].join("\n"),
+    );
     const result = await cli(
       [`--input=${input}`, `--work-dir=${options.workDir}`],
       {
@@ -504,11 +526,14 @@ test("fetch and config commands can start from existing environment credentials"
 
 test("request CLI reads credentials from .env when process variables are missing", async () =>
   fixture(async (options) => {
-    writeFileSync(path.join(options.workDir, ".env"), [
-      `APIFOX_API_KEY=${options.token}`,
-      "APIFOX_PROJECT_ID=123",
-      `APIFOX_API_BASE_URL=${options.baseUrl}`,
-    ].join("\n"));
+    writeFileSync(
+      path.join(options.workDir, ".env"),
+      [
+        `APIFOX_API_KEY=${options.token}`,
+        "APIFOX_PROJECT_ID=123",
+        `APIFOX_API_BASE_URL=${options.baseUrl}`,
+      ].join("\n"),
+    );
     const result = await cli(
       ["--environment=dev", "--path=/books"],
       {
@@ -523,3 +548,390 @@ test("request CLI reads credentials from .env when process variables are missing
     assert.match(result.stderr, /读取 Apifox 环境失败/);
     assert.doesNotMatch(result.stderr, /APIFOX_API_KEY|config.json/);
   }));
+
+// 用合成数据复现私有部署的自动补字段，不能放宽其它接口或示例业务数据。
+function endpointInput(options, url = "/books") {
+  options.spec.paths = {
+    [url]: {
+      get: {
+        summary: "List books",
+        requestBody: {
+          required: false,
+          content: { "application/json": { schema: { type: "object" } } },
+        },
+        responses: {
+          200: {
+            description: "OK",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["id"],
+                  properties: { id: { type: "integer" } },
+                },
+                examples: {
+                  first: {
+                    value: {
+                      id: 1,
+                      required: false,
+                      summary: "business",
+                      "x-run-in-apifox": "business",
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+const sharedHeader = {
+  in: "header",
+  name: "X-Session",
+  required: false,
+  schema: { type: "string" },
+};
+function commonHeaders(spec) {
+  spec.paths["/books"].get.parameters = [structuredClone(sharedHeader)];
+  spec.paths["/health"] = {
+    get: {
+      parameters: [structuredClone(sharedHeader)],
+      responses: { 200: { description: "OK" } },
+    },
+  };
+}
+function serverDefaults(spec, url = "/books") {
+  const op = spec.paths[url].get;
+  op.deprecated = false;
+  op.security = [];
+  op["x-run-in-apifox"] = "https://example.invalid/run";
+  delete op.requestBody.required;
+  op.responses[200].headers = {};
+  op.responses[200].content["application/json"].examples.first.summary =
+    "first";
+  op.parameters = [structuredClone(sharedHeader)];
+  delete op.parameters[0].required;
+}
+
+for (const url of ["/books", "/tree"]) {
+  test(`accepts equivalent server defaults and proven optional shared headers: ${url}`, async () =>
+    fixture(
+      async (options, state) => {
+        endpointInput(options, url);
+        const result = await sync({
+          ...options,
+          allowWrite: true,
+          includeEndpoints: true,
+        });
+        assert.equal(result.status, "verified");
+        assert.equal(state.imports, 1);
+        assert.deepEqual(state.spec.paths["/health"].get.parameters, [
+          sharedHeader,
+        ]);
+      },
+      { before: commonHeaders, after: (spec) => serverDefaults(spec, url) },
+    ));
+}
+
+const unsafeChanges = {
+  "unknown optional header": (spec) => {
+    spec.paths["/books"].get.parameters[0].name = "X-Unknown";
+  },
+  "new required header": (spec) => {
+    spec.paths["/books"].get.parameters[0].required = true;
+  },
+  "header schema change": (spec) => {
+    spec.paths["/books"].get.parameters[0].schema.type = "integer";
+  },
+  "new query parameter": (spec) => {
+    spec.paths["/books"].get.parameters.push({
+      in: "query",
+      name: "limit",
+      schema: { type: "integer" },
+    });
+  },
+  "deprecated status change": (spec) => {
+    spec.paths["/books"].get.deprecated = true;
+  },
+  "request body becomes required": (spec) => {
+    spec.paths["/books"].get.requestBody.required = true;
+  },
+  "duplicate inherited header": (spec) => {
+    spec.paths["/books"].get.parameters.push(
+      structuredClone(spec.paths["/books"].get.parameters[0]),
+    );
+  },
+  "new authentication": (spec) => {
+    spec.paths["/books"].get.security = [{ bearer: [] }];
+  },
+  "schema required change": (spec) => {
+    spec.paths["/books"].get.responses[200].content[
+      "application/json"
+    ].schema.required = [];
+  },
+  "example business change": (spec) => {
+    spec.paths["/books"].get.responses[200].content[
+      "application/json"
+    ].examples.first.value.summary = "changed";
+  },
+  "example title change": (spec) => {
+    spec.paths["/books"].get.responses[200].content[
+      "application/json"
+    ].examples.first.summary = "changed";
+  },
+  "non-target defaults": (spec) => {
+    spec.paths["/health"].get.deprecated = false;
+  },
+  "non-target generated metadata": (spec) => {
+    spec.paths["/health"].get["x-apifox-folder"] = "changed";
+  },
+};
+for (const [name, mutate] of Object.entries(unsafeChanges)) {
+  test(`readback still rejects ${name} without retrying import`, async () =>
+    fixture(
+      async (options, state) => {
+        endpointInput(options);
+        await assert.rejects(
+          () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+          /回读验证失败/,
+        );
+        assert.equal(state.imports, 1);
+      },
+      {
+        before: commonHeaders,
+        after: (spec) => {
+          serverDefaults(spec);
+          mutate(spec);
+        },
+      },
+    ));
+}
+
+test("does not infer project-wide headers from one endpoint", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+        /回读验证失败/,
+      );
+    },
+    {
+      before: (spec) => {
+        spec.paths["/books"].get.parameters = [sharedHeader];
+      },
+      after: (spec) => serverDefaults(spec),
+    },
+  ));
+
+test("empty operation security cannot disable inherited root authentication", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+        /回读验证失败/,
+      );
+    },
+    {
+      before: (spec) => {
+        commonHeaders(spec);
+        spec.security = [{ bearer: [] }];
+      },
+      after: (spec) => serverDefaults(spec),
+    },
+  ));
+
+test("does not treat an endpoint-specific header as shared", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+        /回读验证失败/,
+      );
+    },
+    {
+      before: (spec) => {
+        commonHeaders(spec);
+        delete spec.paths["/health"].get.parameters;
+      },
+      after: (spec) => serverDefaults(spec),
+    },
+  ));
+
+test("explicit query parameters and parameter example values survive default normalization", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      options.spec.paths["/books"].get.parameters = [
+        {
+          in: "query",
+          name: "sort",
+          required: false,
+          schema: { type: "string" },
+          examples: { first: { value: { summary: "business" } } },
+        },
+      ];
+      const result = await sync({
+        ...options,
+        allowWrite: true,
+        includeEndpoints: true,
+      });
+      assert.equal(result.status, "verified");
+    },
+    {
+      after: (spec) => {
+        const param = spec.paths["/books"].get.parameters[0];
+        delete param.required;
+        param.examples.first.summary = "first";
+      },
+    },
+  ));
+
+for (const field of ["x-run-in-apifox", "required", "summary"]) {
+  test(`normalization preserves business example field ${field}`, async () =>
+    fixture(
+      async (options) => {
+        endpointInput(options);
+        await assert.rejects(
+          () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+          /回读验证失败/,
+        );
+      },
+      {
+        before: commonHeaders,
+        after: (spec) => {
+          serverDefaults(spec);
+          delete spec.paths["/books"].get.responses[200].content[
+            "application/json"
+          ].examples.first.value[field];
+        },
+      },
+    ));
+}
+
+// 路径参数也参与最终接口语义，同名 operation 参数会覆盖它。
+test("inherited optional header must not override a required path-level parameter", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+        /回读验证失败/,
+      );
+    },
+    {
+      before: (spec) => {
+        commonHeaders(spec);
+        spec.paths["/books"].parameters = [{ ...sharedHeader, required: true }];
+      },
+      after: (spec) => serverDefaults(spec),
+    },
+  ));
+
+test("common header names may have historical per-endpoint overrides", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options, "/tree");
+      const result = await sync({
+        ...options,
+        allowWrite: true,
+        includeEndpoints: true,
+      });
+      assert.equal(result.status, "verified");
+    },
+    {
+      before: (spec) => {
+        commonHeaders(spec);
+        spec.paths["/admin"] = {
+          get: {
+            parameters: [
+              {
+                ...sharedHeader,
+                required: true,
+                schema: { type: "integer" },
+                example: 1,
+              },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        };
+      },
+      after: (spec) => serverDefaults(spec, "/tree"),
+    },
+  ));
+
+test("accepts generated response labels without ignoring same-named business fields", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      const schema =
+        options.spec.paths["/books"].get.responses[200].content[
+          "application/json"
+        ].schema;
+      schema.properties["x-apifox-name"] = { type: "string" };
+      const result = await sync({
+        ...options,
+        allowWrite: true,
+        includeEndpoints: true,
+      });
+      assert.equal(result.status, "verified");
+    },
+    {
+      after: (spec) => {
+        const response = spec.paths["/books"].get.responses[200];
+        response["x-apifox-name"] = "Success";
+        response["x-apifox-ordering"] = 0;
+      },
+    },
+  ));
+
+test("invalid response headers array cannot be treated as an empty map", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options);
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+        /回读验证失败/,
+      );
+    },
+    {
+      after: (spec) => {
+        spec.paths["/books"].get.responses[200].headers = [];
+      },
+    },
+  ));
+
+// 不同历史定义也不能让同一参数身份在回读中出现两次。
+test("rejects duplicate shared-header identities even when both variants are known", async () =>
+  fixture(
+    async (options) => {
+      endpointInput(options, "/tree");
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+        /回读验证失败/,
+      );
+    },
+    {
+      before: (spec) => {
+        commonHeaders(spec);
+        for (const url of ["/variant-a", "/variant-b"])
+          spec.paths[url] = {
+            get: {
+              parameters: [{ ...sharedHeader, example: "alternate" }],
+              responses: { 200: { description: "OK" } },
+            },
+          };
+      },
+      after: (spec) => {
+        serverDefaults(spec, "/tree");
+        spec.paths["/tree"].get.parameters.push({
+          ...sharedHeader,
+          example: "alternate",
+        });
+      },
+    },
+  ));

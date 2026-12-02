@@ -178,6 +178,152 @@ function canonical(value, isMap = false) {
   );
 }
 
+/** 参数对象的 required:false 可被服务端省略，schema.required 不适用此规则。 */
+function normalizeParameter(parameter) {
+  const copy = structuredClone(parameter);
+  if (
+    ["header", "query", "cookie"].includes(copy.in) &&
+    copy.required === false
+  )
+    delete copy.required;
+  normalizeExamples(copy);
+  for (const media of Object.values(copy.content ?? {}))
+    normalizeExamples(media);
+  return copy;
+}
+
+/** 只处理 OpenAPI Example Object 的标题，绝不进入 value 业务数据。 */
+function normalizeExamples(container) {
+  for (const [name, example] of Object.entries(container.examples ?? {})) {
+    if (example && typeof example === "object" && example.summary === name)
+      delete example.summary;
+  }
+}
+
+/** 所有已有接口均有同名头，且可选定义至少被两个接口使用，才允许继承。
+ * 旧接口可对公共头另设必填等约束，不能因此接纳任意新定义。
+ */
+function sharedHeaders(before) {
+  const headers = Object.values(before.paths ?? {}).flatMap((item) =>
+    Object.entries(item)
+      .filter(([method]) => METHODS.has(method))
+      .map(([, op]) =>
+        (op.parameters ?? [])
+          .filter((p) => p.in === "header")
+          .map(normalizeParameter),
+      ),
+  );
+  if (headers.length < 2) return [];
+  const candidates = [];
+  for (const candidate of headers.flat()) {
+    if (
+      candidate.required === true ||
+      candidates.some((p) => equal(p, candidate))
+    )
+      continue;
+    const everywhere = headers.every((params) =>
+      params.some((p) => p.name === candidate.name),
+    );
+    const occurrences = headers.filter((params) =>
+      params.some((p) => equal(p, candidate)),
+    ).length;
+    if (everywhere && occurrences >= 2) candidates.push(candidate);
+  }
+  return candidates;
+}
+
+/** 仅规范化目标 operation 的已知默认值；非目标内容仍逐字比较。 */
+function normalizeOperation(operation, allowEmptySecurity) {
+  const copy = canonical(structuredClone(operation));
+  delete copy["x-run-in-apifox"];
+  if (copy.deprecated === false) delete copy.deprecated;
+  // 根级有认证时，security:[] 会关闭认证，不能视作缺省值。
+  if (
+    allowEmptySecurity &&
+    Array.isArray(copy.security) &&
+    !copy.security.length
+  )
+    delete copy.security;
+  if (copy.parameters)
+    copy.parameters = copy.parameters.map(normalizeParameter);
+  if (copy.parameters?.length === 0) delete copy.parameters;
+  const body = copy.requestBody;
+  if (body?.required === false) delete body.required;
+  for (const media of Object.values(body?.content ?? {}))
+    normalizeExamples(media);
+  for (const response of Object.values(copy.responses ?? {})) {
+    if (
+      response.headers &&
+      !Array.isArray(response.headers) &&
+      typeof response.headers === "object" &&
+      Object.keys(response.headers).length === 0
+    )
+      delete response.headers;
+    // 响应显示名和顺序由 Apifox 生成，不能把同名 schema 属性或示例数据忽略。
+    delete response["x-apifox-name"];
+    delete response["x-apifox-ordering"];
+    for (const media of Object.values(response.content ?? {}))
+      normalizeExamples(media);
+  }
+  return copy;
+}
+
+/** 从实际参数中剔除有历史证据、且输入未显式声明的公共头。 */
+function verifyOperation(
+  expected,
+  actual,
+  common,
+  allowEmptySecurity,
+  pathParameters,
+) {
+  if (!actual || typeof actual !== "object") return false;
+  const wanted = normalizeOperation(expected, allowEmptySecurity);
+  const received = normalizeOperation(actual, allowEmptySecurity);
+  if (received.parameters) {
+    const consumed = new Set();
+    received.parameters = received.parameters.filter((param) => {
+      const explicit = [...(wanted.parameters ?? []), ...pathParameters].some(
+        (item) => item.in === param.in && item.name === param.name,
+      );
+      const index = common.findIndex((item) => equal(item, param));
+      if (explicit || index < 0 || consumed.has(param.name)) return true;
+      consumed.add(param.name);
+      return false;
+    });
+    if (!received.parameters.length) delete received.parameters;
+  }
+  return equal(wanted, received);
+}
+
+/** 目标接口允许已证实的默认值差异，其余 operation、path 字段严格不变。 */
+function verifyPaths(before, after, spec) {
+  const expected = structuredClone(before.paths ?? {});
+  const actual = structuredClone(after.paths ?? {});
+  const common = sharedHeaders(before).map((header) => canonical(header));
+  for (const [url, item] of Object.entries(spec.paths ?? {})) {
+    expected[url] = { ...expected[url], ...item };
+    for (const [method, operation] of Object.entries(item)) {
+      if (!METHODS.has(method)) continue;
+      if (
+        !verifyOperation(
+          operation,
+          actual[url]?.[method],
+          common,
+          !before.security?.length,
+          expected[url].parameters ?? [],
+        )
+      )
+        throw new Error(
+          `回读验证失败：接口 ${method.toUpperCase()} ${url} 与预期不符`,
+        );
+      // 只把已验证的目标换成期望值，再严格比较完整 paths，避免忽略非目标元数据。
+      actual[url][method] = structuredClone(operation);
+    }
+  }
+  if (!equal(expected, actual))
+    throw new Error("回读验证失败：非目标接口或路径字段发生变更");
+}
+
 /** 校验回读结果的模型集合、目标内容及所有不在写入范围内的字段。 */
 function verifyReadback(before, after, spec, includeEndpoints) {
   const wanted = spec.components.schemas;
@@ -204,11 +350,7 @@ function verifyReadback(before, after, spec, includeEndpoints) {
     if (!equal(before.paths, after.paths))
       throw new Error("回读验证失败：非目标接口发生变更");
   } else {
-    const expected = structuredClone(before.paths ?? {});
-    for (const [url, item] of Object.entries(spec.paths ?? {}))
-      expected[url] = { ...expected[url], ...item };
-    if (!equal(canonical(expected), canonical(after.paths)))
-      throw new Error("回读验证失败：接口与预期不符");
+    verifyPaths(before, after, spec);
   }
   const rest = (value) => {
     const copy = structuredClone(value);
