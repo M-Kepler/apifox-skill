@@ -1,0 +1,481 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  existsSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import * as client from "../lib/apifox.mjs";
+
+const baseline = {
+  openapi: "3.0.1",
+  info: { title: "Demo", version: "1" },
+  paths: {
+    "/books": {
+      get: {
+        responses: {
+          200: {
+            description: "OK",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/Book" },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      Book: { type: "object", properties: { format: { type: "string" } } },
+      Other: { type: "string" },
+    },
+  },
+};
+const source = {
+  openapi: "3.0.1",
+  info: { title: "Models", version: "1" },
+  paths: {},
+  components: {
+    schemas: {
+      BookFormat: { type: "string", enum: ["EPUB", "PDF"] },
+      Book: {
+        type: "object",
+        properties: {
+          format: { allOf: [{ $ref: "#/components/schemas/BookFormat" }] },
+        },
+      },
+    },
+  },
+};
+
+// 用真实 HTTP 往返验证路由、写入范围及失败后的证据留存。
+async function fixture(run, mode = "normal") {
+  const workDir = mkdtempSync(path.join(tmpdir(), "apifox-import-test-"));
+  const state = {
+    spec: structuredClone(baseline),
+    imports: 0,
+    exports: 0,
+    bodies: [],
+  };
+  if (mode === "first") delete state.spec.components;
+  const server = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.endsWith("/export-openapi")) {
+      state.exports++;
+      if (mode === "concurrent" && state.exports === 2)
+        state.spec.components.schemas.Other.enum = ["changed"];
+      res.end(JSON.stringify(state.spec));
+      return;
+    }
+    if (req.url === "/v1/projects/123/import-openapi") {
+      state.imports++;
+      assert.equal(req.headers["x-apifox-api-version"], "2024-03-28");
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const payload = JSON.parse(body);
+      state.bodies.push(payload);
+      if (mode === "redirect") {
+        res.writeHead(302, { Location: "/help" });
+        res.end();
+        return;
+      }
+      if (mode === "html") {
+        res.setHeader("Content-Type", "text/html");
+        res.end("<html>help</html>");
+        return;
+      }
+      if (mode === "http") {
+        res.writeHead(403);
+        res.end(JSON.stringify({ secret: "afs-test-secret" }));
+        return;
+      }
+      if (mode === "invalid") {
+        res.end("not-json");
+        return;
+      }
+      const input = JSON.parse(payload.input);
+      const previous = state.spec.components?.schemas ?? {};
+      const schemaCreated = Object.keys(input.components.schemas).filter(
+        (name) => !Object.hasOwn(previous, name),
+      ).length;
+      if (mode !== "partial") {
+        state.spec.components ??= { schemas: {} };
+        Object.assign(state.spec.components.schemas, input.components.schemas);
+        for (const [url, item] of Object.entries(input.paths))
+          state.spec.paths[url] = { ...state.spec.paths[url], ...item };
+      }
+      if (mode === "unrelated")
+        state.spec.components.schemas.Other.enum = ["oops"];
+      if (mode === "metadata") state.spec.info.title = "oops";
+      if (mode === "property")
+        delete state.spec.components.schemas.Book.properties["x-apifox-folder"];
+      if (mode === "data") {
+        const remove = (value) => {
+          if (!value || typeof value !== "object") return;
+          delete value["x-apifox-folder"];
+          for (const child of Object.values(value)) remove(child);
+        };
+        remove(state.spec.components.schemas.Book);
+      }
+      const counters = {
+        schemaCreated,
+        schemaUpdated:
+          Object.keys(input.components.schemas).length - schemaCreated,
+        schemaFailed: mode === "partial" ? 1 : 0,
+        endpointCreated: 0,
+        endpointUpdated: 0,
+        endpointFailed: 0,
+      };
+      if (mode === "counter") counters.schemaUpdated = 0;
+      if (Object.keys(input.paths).length) counters.endpointUpdated = 1;
+      if (mode === "endpointCounter") counters.endpointUpdated = 0;
+      res.end(
+        JSON.stringify({
+          data: { counters, errors: mode === "errors" ? ["failed"] : [] },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const options = {
+    projectId: "123",
+    token: "afs-test-secret",
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    spec: structuredClone(source),
+    workDir,
+  };
+  try {
+    await run(options, state);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+test("client exposes built-in import support", () => {
+  assert.equal(typeof client.importProjectOpenAPI, "function");
+});
+
+async function sync(options) {
+  const mod = await import("../lib/import.mjs");
+  return mod.syncProjectOpenAPI(options);
+}
+
+test("preview backs up without writing and lists indirectly affected endpoints", async () =>
+  fixture(async (options, state) => {
+    const result = await sync(options);
+    assert.equal(state.imports, 0);
+    assert.equal(result.status, "preview");
+    assert.deepEqual(result.plan.schemas.created, ["BookFormat"]);
+    assert.deepEqual(result.plan.schemas.updated, ["Book"]);
+    assert.deepEqual(result.plan.affectedEndpoints, ["GET /books"]);
+    assert(existsSync(path.join(result.workDir, "before.json")));
+  }));
+
+test("authorized schema-only import preserves endpoints and verifies refs", async () =>
+  fixture(async (options, state) => {
+    const result = await sync({ ...options, allowWrite: true });
+    assert.equal(result.status, "verified");
+    assert.equal(state.imports, 1);
+    assert.equal(state.bodies[0].options.deleteUnmatchedResources, false);
+    assert.equal(
+      state.bodies[0].options.endpointOverwriteBehavior,
+      "KEEP_EXISTING",
+    );
+    assert.deepEqual(state.spec.paths, baseline.paths);
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(result.workDir, "after.json")))
+        .components.schemas.Book,
+      source.components.schemas.Book,
+    );
+  }));
+
+for (const mode of [
+  "redirect",
+  "html",
+  "invalid",
+  "http",
+  "partial",
+  "errors",
+  "counter",
+  "unrelated",
+  "metadata",
+  "concurrent",
+]) {
+  test(`fails visibly and retains evidence: ${mode}`, async () =>
+    fixture(async (options, state) => {
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true }),
+        (error) => {
+          assert(!error.message.includes(options.token));
+          return /失败|响应|统计|变更|HTTP|JSON/.test(error.message);
+        },
+      );
+      assert.equal(state.imports, mode === "concurrent" ? 0 : 1);
+      if (mode !== "concurrent") {
+        const dir = (await import("node:fs"))
+          .readdirSync(options.workDir)
+          .find((name) => name.startsWith("import-"));
+        assert(existsSync(path.join(options.workDir, dir, "after.json")));
+        if (["partial", "errors"].includes(mode))
+          assert(
+            existsSync(path.join(options.workDir, dir, "import-result.json")),
+          );
+      }
+    }, mode));
+}
+
+test("rejects incomplete refs and unsafe overwrite values before remote mutation", async () =>
+  fixture(async (options) => {
+    const invalid = structuredClone(source);
+    delete invalid.components.schemas.BookFormat;
+    await assert.rejects(
+      () => sync({ ...options, spec: invalid, allowWrite: true }),
+      /引用/,
+    );
+    await assert.rejects(
+      () =>
+        sync({ ...options, schemaBehavior: "CREATE_NEW", allowWrite: true }),
+      /覆盖/,
+    );
+  }));
+
+test("selecting a model imports its dependencies but excludes unrelated models", async () =>
+  fixture(async (options, state) => {
+    options.spec.components.schemas.Unrelated = { type: "integer" };
+    const result = await sync({
+      ...options,
+      schemaNames: ["Book"],
+      allowWrite: true,
+    });
+    assert.deepEqual(
+      Object.keys(
+        state.bodies[0].input &&
+          JSON.parse(state.bodies[0].input).components.schemas,
+      ).sort(),
+      ["Book", "BookFormat"],
+    );
+    assert.equal(result.status, "verified");
+  }));
+
+test("schema-only mode ignores source endpoints; endpoint updates need an explicit flag", async () =>
+  fixture(async (options, state) => {
+    options.spec.paths = structuredClone(baseline.paths);
+    options.spec.paths["/books"].get.summary = "Updated";
+    const preview = await sync(options);
+    assert.deepEqual(preview.plan.endpoints, []);
+    const result = await sync({
+      ...options,
+      allowWrite: true,
+      includeEndpoints: true,
+    });
+    assert.equal(result.status, "verified");
+    assert.equal(state.spec.paths["/books"].get.summary, "Updated");
+    assert.equal(
+      state.bodies[0].options.endpointOverwriteBehavior,
+      "OVERWRITE_EXISTING",
+    );
+  }));
+
+test("cyclic model references do not hang or duplicate imports", async () =>
+  fixture(async (options) => {
+    options.spec.components.schemas.BookFormat = {
+      type: "object",
+      properties: { book: { $ref: "#/components/schemas/Book" } },
+    };
+    const result = await sync({ ...options, schemaNames: ["Book"] });
+    assert.equal(result.plan.schemas.created.length, 1);
+  }));
+
+test("schema properties named enum and default still include their reference dependencies", async () =>
+  fixture(async (options) => {
+    options.spec.components.schemas.Book.properties = {
+      enum: { $ref: "#/components/schemas/BookFormat" },
+      default: { $ref: "#/components/schemas/BookFormat" },
+    };
+    const result = await sync({ ...options, schemaNames: ["Book"] });
+    assert.deepEqual(result.plan.schemas.created, ["BookFormat"]);
+  }));
+
+test("business properties that look like Apifox metadata must survive round trip", async () =>
+  fixture(async (options) => {
+    options.spec.components.schemas.Book.properties["x-apifox-folder"] = {
+      type: "string",
+    };
+    await assert.rejects(
+      () => sync({ ...options, allowWrite: true }),
+      /回读验证失败/,
+    );
+  }, "property"));
+
+test("endpoint counts are checked when endpoint updates are enabled", async () =>
+  fixture(async (options) => {
+    options.spec.paths = structuredClone(baseline.paths);
+    await assert.rejects(
+      () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+      /统计/,
+    );
+  }, "endpointCounter"));
+
+test("unsupported auth and components are rejected before any import", async () =>
+  fixture(async (options, state) => {
+    options.spec.security = [{ bearer: [] }];
+    options.spec.components.securitySchemes = {
+      bearer: { type: "http", scheme: "bearer" },
+    };
+    await assert.rejects(
+      () => sync({ ...options, allowWrite: true, includeEndpoints: true }),
+      /不支持 security/,
+    );
+    assert.equal(state.imports, 0);
+  }));
+
+for (const field of ["example", "default", "enum", "const", "examples"]) {
+  test(`preserves business data inside ${field}`, async () =>
+    fixture(async (options) => {
+      const value = { "x-apifox-folder": "business-value" };
+      options.spec.components.schemas.Book[field] =
+        field === "enum"
+          ? [value]
+          : field === "examples"
+            ? { sample: { value } }
+            : value;
+      await assert.rejects(
+        () => sync({ ...options, allowWrite: true }),
+        /回读验证失败/,
+      );
+    }, "data"));
+}
+
+test("creating the first models in an empty project verifies successfully", async () =>
+  fixture(async (options) => {
+    assert.equal(
+      (await sync({ ...options, allowWrite: true })).status,
+      "verified",
+    );
+  }, "first"));
+
+// 子进程验证帮助不依赖凭据，默认调用不会写远端。
+async function cli(args, env = {}, script = "import-openapi.mjs") {
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL(`../${script}`, import.meta.url)), ...args],
+      { cwd: tmpdir(), env: { ...process.env, ...env } },
+    );
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (data) => {
+      stdout += data;
+    });
+    child.stderr.on("data", (data) => {
+      stderr += data;
+    });
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+test("CLI supports help and rejects unknown flags", async () => {
+  const help = await cli(["-h"]);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /--work-dir/);
+  const bad = await cli(["--surprise"]);
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.stderr, /未知参数/);
+});
+
+test("CLI loads explicit environment credentials without a persistent config", async () =>
+  fixture(async (options, state) => {
+    const input = path.join(options.workDir, "input.json");
+    writeFileSync(input, JSON.stringify(source));
+    const result = await cli(
+      ["--project-id=123", `--input=${input}`, `--work-dir=${options.workDir}`],
+      {
+        CLAUDE_SKILL_DIR: options.workDir,
+        APIFOX_API_KEY: options.token,
+        APIFOX_PROJECT_ID: "123",
+        APIFOX_API_BASE_URL: options.baseUrl,
+      },
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, "preview");
+    assert.equal(state.imports, 0);
+  }));
+
+test("CLI reads config credentials and supports authorized writes", async () =>
+  fixture(async (options, state) => {
+    const input = path.join(options.workDir, "input.json");
+    writeFileSync(input, JSON.stringify(source));
+    writeFileSync(
+      path.join(options.workDir, "config.json"),
+      JSON.stringify({
+        token: options.token,
+        baseUrl: options.baseUrl,
+        projects: [{ id: "123", name: "demo" }],
+      }),
+    );
+    const result = await cli(
+      [
+        "--project-name=demo",
+        `--input=${input}`,
+        "--allow-write",
+        `--work-dir=${options.workDir}`,
+      ],
+      {
+        CLAUDE_SKILL_DIR: options.workDir,
+        APIFOX_API_KEY: "",
+        APIFOX_API_BASE_URL: "",
+      },
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, "verified");
+    assert.equal(state.imports, 1);
+  }));
+
+test("fetch and config commands can start from existing environment credentials", async () =>
+  fixture(async (options, state) => {
+    const env = {
+      CLAUDE_SKILL_DIR: options.workDir,
+      APIFOX_API_KEY: options.token,
+      APIFOX_API_BASE_URL: options.baseUrl,
+      APIFOX_PROJECT_ID: "",
+    };
+    const result = await cli(
+      ["--project-id=123", "--refresh"],
+      env,
+      "fetch-project.mjs",
+    );
+    assert.equal(result.code, 0, result.stderr);
+    assert(
+      existsSync(
+        path.join(
+          options.workDir,
+          "data",
+          "cache",
+          "projects",
+          "123",
+          "original.json",
+        ),
+      ),
+    );
+    const config = await cli(
+      [],
+      { ...env, APIFOX_PROJECT_ID: "123" },
+      "read-config.mjs",
+    );
+    assert.equal(config.code, 0, config.stderr);
+    assert.equal(JSON.parse(config.stdout).status, "ready");
+    assert.equal(state.imports, 0);
+  }));

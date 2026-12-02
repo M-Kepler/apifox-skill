@@ -1,0 +1,10 @@
+{
+  "token": "afxp_xxxxxxxxxxxxxxxxxxxx",
+  "baseUrl": "https://api.apifox.com",
+  "projects": [
+    {
+      "id": "123456",
+      "name": "my-project"
+    }
+  ]
+}

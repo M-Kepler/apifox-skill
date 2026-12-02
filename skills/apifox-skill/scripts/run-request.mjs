@@ -25,10 +25,10 @@ function help() {
   console.log(`按 Apifox 环境调用已定义的接口（每次实时读取接口文档和环境）。
 
 Usage:
-  node run-request.mjs --environment=dev --method=GET --path=/users
+  node run-request.mjs --project-id=345162 --environment="Jason.Huang 开发环境" --method=GET --path=/ugreen/v1/ebook/fonts
 
 Options:
-  --project-id/--project-name  已配置项目；默认使用环境变量中的项目
+  --project-id/--project-name  已配置项目；默认使用第一个项目
   --environment               环境名称或 ID，必填
   --method                    HTTP 方法，默认 GET
   --path                      OpenAPI 中的路径，必填
@@ -38,7 +38,7 @@ Options:
   --allow-write               显式允许 POST/PUT/PATCH/DELETE
   --help                      显示帮助
 
-Apifox 私有化部署通过 APIFOX_API_BASE_URL 设置基址。`);
+Apifox 私有化部署可在 config.json 中设置 baseUrl，或用 APIFOX_API_BASE_URL 覆盖。`);
 }
 
 async function main() {
@@ -47,7 +47,7 @@ async function main() {
   if (!args.environment || !args.path) throw new Error("必须提供 --environment 和 --path");
   const config = readConfig();
   const project = findProject(config, args.project);
-  const baseUrl = config.baseUrl;
+  const baseUrl = process.env.APIFOX_API_BASE_URL || config.baseUrl;
   const [spec, environments] = await Promise.all([
     exportProjectOpenAPI({ projectId: project.id, token: config.token, baseUrl }),
     listProjectEnvironments({ projectId: project.id, token: config.token, baseUrl }),

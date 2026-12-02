@@ -38,9 +38,71 @@ function authHeaders(token) {
   return {
     "User-Agent": "apifox-skill/1.0",
     "X-Apifox-Version": API_VERSION,
+    "X-Apifox-Api-Version": API_VERSION,
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
   };
+}
+
+/** 导入走公开的 /v1 路由；私有部署的导出路由 /api/v1 不能据此拼接。 */
+export async function importProjectOpenAPI({
+  projectId,
+  token,
+  spec,
+  options,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  const res = await fetchWithTimeout(
+    new URL(`/v1/projects/${projectId}/import-openapi`, baseUrl),
+    {
+      method: "POST",
+      redirect: "manual",
+      headers: authHeaders(token),
+      body: JSON.stringify({ input: JSON.stringify(spec), options }),
+      timeoutMs,
+    },
+  );
+  // 不输出服务端原始响应：它可能包含反射的请求或凭据。
+  if (!res.ok)
+    throw new Error(
+      `Apifox import HTTP ${res.status}；未重试，请核对部署路径和版本`,
+    );
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error("Apifox 导入响应不是 JSON，不能认定写入成功");
+  let result;
+  try {
+    result = await res.json();
+  } catch {
+    throw new Error("Apifox 导入响应 JSON 无效");
+  }
+  const counters = result.data?.counters;
+  const fail = (message) => {
+    throw Object.assign(new Error(message), { result });
+  };
+  if (
+    result.success === false ||
+    !counters ||
+    typeof counters !== "object" ||
+    Array.isArray(counters)
+  )
+    fail("Apifox 导入失败：缺少有效统计");
+  if (
+    Object.entries(counters).some(
+      ([key, value]) =>
+        !Number.isSafeInteger(value) ||
+        value < 0 ||
+        (key.endsWith("Failed") && value > 0),
+    )
+  )
+    fail("Apifox 导入失败：存在失败项或无效统计");
+  const errors = result.data.errors;
+  if (
+    errors &&
+    (Array.isArray(errors) ? errors.length > 0 : Object.keys(errors).length > 0)
+  )
+    fail("Apifox 导入失败：响应包含错误项");
+  return result;
 }
 
 /**
@@ -49,27 +111,41 @@ function authHeaders(token) {
  * @param {{ projectId: string, token: string, baseUrl?: string, timeoutMs?: number }} opts
  * @returns {Promise<object>}
  */
-export async function exportProjectOpenAPI({ projectId, token, baseUrl = defaultBaseUrl(), timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function exportProjectOpenAPI({
+  projectId,
+  token,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
   const url = new URL(`/api/v1/projects/${projectId}/export-openapi`, baseUrl);
   const res = await fetchWithTimeout(url, {
     method: "POST",
+    redirect: "manual",
     headers: authHeaders(token),
     body: JSON.stringify({ scope: { type: "ALL" } }),
     timeoutMs,
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Apifox API 请求失败 (${res.status} ${res.statusText}): ${text}`);
+    throw new Error(`Apifox API 请求失败 (HTTP ${res.status})`);
   }
-
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error("Apifox 导出响应不是 JSON");
   return res.json();
 }
 
 /** Read the project's configured environments without exposing their variables in logs. */
-export async function listProjectEnvironments({ projectId, token, baseUrl = defaultBaseUrl(), timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function listProjectEnvironments({
+  projectId,
+  token,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
   const url = new URL(`/api/v1/projects/${projectId}/environments`, baseUrl);
-  const res = await fetchWithTimeout(url, { headers: authHeaders(token), timeoutMs });
+  const res = await fetchWithTimeout(url, {
+    headers: authHeaders(token),
+    timeoutMs,
+  });
   if (!res.ok) {
     throw new Error(`读取 Apifox 环境失败 (${res.status} ${res.statusText})`);
   }
@@ -86,7 +162,12 @@ export async function listProjectEnvironments({ projectId, token, baseUrl = defa
  * @param {{ siteId: string, token: string, baseUrl?: string, timeoutMs?: number }} opts
  * @returns {Promise<object>}
  */
-export async function exportDocsSiteData({ siteId, token, baseUrl = defaultBaseUrl(), timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function exportDocsSiteData({
+  siteId,
+  token,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
   const url = new URL(`/api/v1/docs-sites/${siteId}/export-mcp-data`, baseUrl);
   const res = await fetchWithTimeout(url, {
     method: "POST",
@@ -96,7 +177,9 @@ export async function exportDocsSiteData({ siteId, token, baseUrl = defaultBaseU
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`Apifox API 请求失败 (${res.status} ${res.statusText}): ${text}`);
+    throw new Error(
+      `Apifox API 请求失败 (${res.status} ${res.statusText}): ${text}`,
+    );
   }
 
   return res.json();
@@ -114,7 +197,9 @@ export async function fetchRemoteOAS({ url, timeoutMs = DEFAULT_TIMEOUT_MS }) {
     timeoutMs,
   });
   if (!res.ok) {
-    throw new Error(`远程 OAS 文件请求失败 (${res.status} ${res.statusText}): ${url}`);
+    throw new Error(
+      `远程 OAS 文件请求失败 (${res.status} ${res.statusText}): ${url}`,
+    );
   }
   return res.json();
 }

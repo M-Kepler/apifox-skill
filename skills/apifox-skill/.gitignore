@@ -4,3 +4,5 @@ config.json.bak
 
 # Cached API docs (large, can be refreshed)
 data/cache/
+.output/
+.env
