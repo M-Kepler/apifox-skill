@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs";
-import { readConfig, findProject } from "./lib/config.mjs";
+import { readConfig } from "./lib/config.mjs";
 import { exportProjectOpenAPI, listProjectEnvironments } from "./lib/apifox.mjs";
 import { runRequest } from "./lib/request.mjs";
 
@@ -11,7 +11,7 @@ function parseArgs(argv) {
     const [flag, inline] = argv[i].split(/=(.*)/s, 2);
     if (flag === "--allow-write") { out.allowWrite = true; continue; }
     if (flag === "--help" || flag === "-h") { out.help = true; continue; }
-    const key = { "--project-id": "project", "--project-name": "project", "--environment": "environment", "--method": "method", "--path": "path", "--body-file": "bodyFile", "--path-param": "pathParams", "--query": "query" }[flag];
+    const key = { "--project-id": "project", "--environment": "environment", "--method": "method", "--path": "path", "--body-file": "bodyFile", "--path-param": "pathParams", "--query": "query" }[flag];
     if (!key) throw new Error(`未知参数：${flag}`);
     const value = inline ?? argv[++i];
     if (!value || (inline === undefined && value.startsWith("--"))) throw new Error(`${flag} 缺少值`);
@@ -28,7 +28,7 @@ Usage:
   node run-request.mjs --project-id=345162 --environment="Jason.Huang 开发环境" --method=GET --path=/ugreen/v1/ebook/fonts
 
 Options:
-  --project-id/--project-name  已配置项目；默认使用第一个项目
+  --project-id                项目 ID，默认使用 APIFOX_PROJECT_ID
   --environment               环境名称或 ID，必填
   --method                    HTTP 方法，默认 GET
   --path                      OpenAPI 中的路径，必填
@@ -38,16 +38,16 @@ Options:
   --allow-write               显式允许 POST/PUT/PATCH/DELETE
   --help                      显示帮助
 
-Apifox 私有化部署可在 config.json 中设置 baseUrl，或用 APIFOX_API_BASE_URL 覆盖。`);
+Apifox 私有化部署使用 APIFOX_API_BASE_URL 指定 Open API 地址。`);
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) { help(); return; }
   if (!args.environment || !args.path) throw new Error("必须提供 --environment 和 --path");
-  const config = readConfig();
-  const project = findProject(config, args.project);
-  const baseUrl = process.env.APIFOX_API_BASE_URL || config.baseUrl;
+  const config = readConfig({ projectId: args.project });
+  const project = { id: config.projectId };
+  const baseUrl = config.baseUrl;
   const [spec, environments] = await Promise.all([
     exportProjectOpenAPI({ projectId: project.id, token: config.token, baseUrl }),
     listProjectEnvironments({ projectId: project.id, token: config.token, baseUrl }),

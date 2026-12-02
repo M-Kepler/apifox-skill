@@ -3,12 +3,12 @@
 /**
  * End-to-end test for the refactored apifox-skill.
  *
- * Tests config init/read + Apifox API fetch/read flow using a mock HTTP server.
+ * Tests environment configuration and Apifox API fetch/read flow using a mock HTTP server.
  * Uses direct module imports instead of spawning child processes.
  */
 
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import assert from "node:assert";
@@ -17,7 +17,7 @@ import assert from "node:assert";
 const TMP = mkdtempSync(path.join(os.tmpdir(), "apifox-skill-e2e-"));
 process.env.CLAUDE_SKILL_DIR = TMP;
 
-const { writeConfig, readConfig, checkConfig, findProject } = await import("../lib/config.mjs");
+const { readConfig, checkConfig } = await import("../lib/config.mjs");
 const { exportProjectOpenAPI, listProjectEnvironments } = await import("../lib/apifox.mjs");
 const { runRequest } = await import("../lib/request.mjs");
 const { writeProjectCache, readProjectCache, readProjectIndex, hasProjectCache, listCachedProjects } = await import("../lib/cache.mjs");
@@ -78,57 +78,42 @@ function startMockServer() {
 try {
   mkdirSync(TMP, { recursive: true });
 
-  // 1. checkConfig before init → not_ready
+  // 1. Missing environment variables are reported without exposing credentials.
   {
+    delete process.env.APIFOX_API_KEY;
+    delete process.env.APIFOX_PROJECT_ID;
     const r = checkConfig();
-    assert(!r.ok, "config should not be ready before init");
-    assert(r.error.includes("config.json 不存在"));
+    assert(!r.ok);
+    assert(r.error.includes("APIFOX_API_KEY"));
   }
 
-  // 2. writeConfig with multiple projects
-  writeConfig({
-    token: "afs-test-token-123",
-    projects: [
-      { id: "111111", name: "orders" },
-      { id: "222222", name: "payments" },
-    ],
-  });
-
-  // 3. readConfig after init
+  // 2. Explicit project ID overrides the default environment project ID.
   {
-    const cfg = readConfig();
+    writeFileSync(path.join(TMP, ".env"), "APIFOX_API_KEY=afs-file-token\nAPIFOX_PROJECT_ID=333333\n");
+    process.env.APIFOX_API_KEY = "afs-test-token-123";
+    process.env.APIFOX_PROJECT_ID = "111111";
+    const cfg = readConfig({ projectId: "222222" });
     assert.strictEqual(cfg.token, "afs-test-token-123");
-    assert.strictEqual(cfg.projects.length, 2);
-    assert.deepStrictEqual(findProject(cfg, "orders"), { id: "111111", name: "orders" });
-    assert.deepStrictEqual(findProject(cfg, "222222"), { id: "222222", name: "payments" });
-    assert.deepStrictEqual(findProject(cfg, "ord"), { id: "111111", name: "orders" });
+    assert.strictEqual(cfg.projectId, "222222");
+    assert.strictEqual(readConfig().projectId, "111111");
+    delete process.env.APIFOX_API_KEY;
+    delete process.env.APIFOX_PROJECT_ID;
+    assert.strictEqual(readConfig().token, "afs-file-token");
+    assert.strictEqual(readConfig().projectId, "333333");
+    process.env.APIFOX_API_KEY = "afs-test-token-123";
+    process.env.APIFOX_PROJECT_ID = "111111";
   }
 
-  // 4. invalid token format rejected
+  // 3. Invalid credentials and private deployment URL are rejected.
   {
-    let threw = false;
-    try {
-      writeConfig({ token: "bad-token", projects: [{ id: "333333" }] });
-    } catch (e) {
-      threw = true;
-      assert(e.message.includes("token 格式无效"));
-    }
-    assert(threw, "invalid token should be rejected");
-  }
-
-  // 5. afxp_ project token accepted
-  {
-    const cfg = writeConfig({ token: "afxp_valid_project_token", projects: [{ id: "333333", name: "demo" }] });
-    assert.strictEqual(cfg.token, "afxp_valid_project_token");
-  }
-
-  // 5b. private deployment token and base URL accepted
-  {
-    const cfg = writeConfig({ token: "afpp_private_token", baseUrl: "http://127.0.0.1:8080", projects: [{ id: "111111", name: "orders" }] });
-    assert.strictEqual(cfg.token, "afpp_private_token");
+    process.env.APIFOX_API_KEY = "bad-token";
+    assert.throws(() => readConfig(), /格式无效/);
+    process.env.APIFOX_API_KEY = "afpp_private_token";
+    process.env.APIFOX_API_BASE_URL = "http://127.0.0.1:8080";
     assert.strictEqual(readConfig().baseUrl, "http://127.0.0.1:8080");
-    assert.throws(() => writeConfig({ token: "afxp_xxxxxxxxxxxxxxxxxxxx", projects: [{ id: "111111" }] }), /占位符/);
-    assert.throws(() => writeConfig({ token: "afpp_private_token", baseUrl: "file:///tmp/apifox", projects: [{ id: "111111" }] }), /baseUrl/);
+    process.env.APIFOX_API_BASE_URL = "file:///tmp/apifox";
+    assert.throws(() => readConfig(), /APIFOX_API_BASE_URL/);
+    delete process.env.APIFOX_API_BASE_URL;
   }
 
   // 6. fetch project via mock Apifox API
@@ -176,26 +161,6 @@ try {
   {
     const ids = listCachedProjects();
     assert.deepStrictEqual(ids, ["111111"]);
-  }
-
-  // 9. ambiguous project name prefix is rejected
-  {
-    writeConfig({
-      token: "afs-test-token-123",
-      projects: [
-        { id: "111111", name: "orders" },
-        { id: "222222", name: "orders-v2" },
-      ],
-    });
-    const cfg = readConfig();
-    let threw = false;
-    try {
-      findProject(cfg, "ord");
-    } catch (e) {
-      threw = true;
-      assert(e.message.includes("匹配到多个项目"));
-    }
-    assert(threw, "ambiguous prefix should be rejected");
   }
 
   console.log("✅ End-to-end verification passed!");

@@ -5,16 +5,15 @@
  *
  * Usage:
  *   node read-project.mjs --project-id=123456
- *   node read-project.mjs --project-name=orders
  *   node read-project.mjs --project-id=123456 --index        # only output index
  *   node read-project.mjs --project-id=123456 --path=/users  # only output one path
  */
 
-import { readConfig, findProject } from "./lib/config.mjs";
+import { projectId } from "./lib/config.mjs";
 import { readProjectCache, readProjectIndex, hasProjectCache } from "./lib/cache.mjs";
 
 function parseArgs(argv) {
-  const out = { projectId: "", projectName: "", index: false, path: "", help: false };
+  const out = { projectId: "", index: false, path: "", help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--project-id") {
@@ -22,11 +21,6 @@ function parseArgs(argv) {
       if (!v || v.startsWith("-")) throw new Error("--project-id 缺少值");
       out.projectId = v;
     } else if (a.startsWith("--project-id=")) out.projectId = a.slice(13);
-    else if (a === "--project-name") {
-      const v = argv[++i];
-      if (!v || v.startsWith("-")) throw new Error("--project-name 缺少值");
-      out.projectName = v;
-    } else if (a.startsWith("--project-name=")) out.projectName = a.slice(15);
     else if (a === "--path") {
       const v = argv[++i];
       if (!v || v.startsWith("-")) throw new Error("--path 缺少值");
@@ -34,6 +28,7 @@ function parseArgs(argv) {
     } else if (a.startsWith("--path=")) out.path = a.slice(7);
     else if (a === "--index") out.index = true;
     else if (a === "-h" || a === "--help") out.help = true;
+    else throw new Error(`未知参数：${a}`);
   }
   return out;
 }
@@ -43,13 +38,12 @@ function printHelp() {
 
 Usage:
   node read-project.mjs --project-id=123456
-  node read-project.mjs --project-name=orders
   node read-project.mjs --project-id=123456 --index
   node read-project.mjs --project-id=123456 --path=/users
 
 Options:
   --project-id=<id>     Apifox project id
-  --project-name=<name>  Find project by name from config.json
+  默认项目 ID 来自 APIFOX_PROJECT_ID
   --index              Output lightweight index instead of full spec
   --path=<path>        Output only the specified path from the spec
   -h, --help           Show this help`);
@@ -71,18 +65,10 @@ async function main() {
     return;
   }
 
-  const cfg = readConfig();
-  let project;
-  if (args.projectId) {
-    project = findProject(cfg, args.projectId);
-  } else if (args.projectName) {
-    project = findProject(cfg, args.projectName);
-  } else {
-    project = cfg.projects[0];
-  }
+  const project = { id: projectId(args.projectId || undefined) };
 
   if (!hasProjectCache(project.id)) {
-    console.error(`✗ 项目 ${project.name}(${project.id}) 的缓存不存在。请先运行：`);
+    console.error(`✗ 项目 ${project.id} 的缓存不存在。请先运行：`);
     console.error(`  node scripts/fetch-project.mjs --project-id=${project.id}`);
     process.exit(1);
   }

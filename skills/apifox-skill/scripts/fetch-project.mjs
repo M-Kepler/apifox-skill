@@ -5,13 +5,12 @@
  *
  * Usage:
  *   node fetch-project.mjs --project-id=123456
- *   node fetch-project.mjs --project-name=orders
  *   node fetch-project.mjs --project-id=123456 --refresh
  *
- * Reads token from config.json.
+ * Reads connection settings from environment variables.
  */
 
-import { readConfig, findProject } from "./lib/config.mjs";
+import { readConfig } from "./lib/config.mjs";
 import { exportProjectOpenAPI } from "./lib/apifox.mjs";
 import {
   hasProjectCache,
@@ -20,7 +19,7 @@ import {
 } from "./lib/cache.mjs";
 
 function parseArgs(argv) {
-  const out = { projectId: "", projectName: "", refresh: false, help: false };
+  const out = { projectId: "", refresh: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--project-id") {
@@ -28,13 +27,9 @@ function parseArgs(argv) {
       if (!v || v.startsWith("-")) throw new Error("--project-id 缺少值");
       out.projectId = v;
     } else if (a.startsWith("--project-id=")) out.projectId = a.slice(13);
-    else if (a === "--project-name") {
-      const v = argv[++i];
-      if (!v || v.startsWith("-")) throw new Error("--project-name 缺少值");
-      out.projectName = v;
-    } else if (a.startsWith("--project-name=")) out.projectName = a.slice(15);
     else if (a === "--refresh") out.refresh = true;
     else if (a === "-h" || a === "--help") out.help = true;
+    else throw new Error(`未知参数：${a}`);
   }
   return out;
 }
@@ -44,12 +39,11 @@ function printHelp() {
 
 Usage:
   node fetch-project.mjs --project-id=123456
-  node fetch-project.mjs --project-name=orders
   node fetch-project.mjs --project-id=123456 --refresh
 
 Options:
   --project-id=<id>     Apifox project id (pure digits)
-  --project-name=<name>  Find project by name from config.json
+  默认项目 ID 来自 APIFOX_PROJECT_ID；令牌来自 APIFOX_API_KEY
   --refresh            Force re-fetch even if cache exists
   -h, --help           Show this help`);
 }
@@ -63,24 +57,17 @@ async function main() {
 
   const cfg = readConfig({ projectId: args.projectId });
 
-  let project;
-  if (args.projectId) {
-    project = findProject(cfg, args.projectId);
-  } else if (args.projectName) {
-    project = findProject(cfg, args.projectName);
-  } else {
-    project = cfg.projects[0];
-  }
+  const project = { id: cfg.projectId };
 
   if (args.refresh && hasProjectCache(project.id)) {
     clearProjectCache(project.id);
   }
 
-  console.log(`正在拉取项目 ${project.name}(${project.id}) 的接口文档...`);
+  console.log(`正在拉取项目 ${project.id} 的接口文档...`);
   const spec = await exportProjectOpenAPI({
     projectId: project.id,
     token: cfg.token,
-    baseUrl: process.env.APIFOX_API_BASE_URL || cfg.baseUrl,
+    baseUrl: cfg.baseUrl,
   });
   const { original, index, metadata } = writeProjectCache(project.id, spec);
 

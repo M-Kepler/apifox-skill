@@ -12,7 +12,7 @@ node scripts/fetch-project.mjs -h
 node scripts/run-request.mjs -h
 ```
 
-脚本可从任意目录通过绝对路径运行。配置在技能根目录的 `config.json`，初始化方式见 SKILL.md；无配置时，读取和导入命令均可使用临时环境变量认证及显式项目 ID，不需要保存 token。工作目录配置示例见 [.env.example](.env.example)。脚本不会自动读取或执行 `.env`。
+脚本可从任意目录通过绝对路径运行。连接设置先从进程环境变量读取，缺失时读取技能目录的 `.env`：`APIFOX_API_KEY` 与 `APIFOX_PROJECT_ID` 必填，`APIFOX_API_BASE_URL` 可选。可参考 [.env.example](.env.example) 准备 `.env`；`--project-id` 可覆盖默认项目 ID。`CLAUDE_SKILL_DIR` 可指定技能目录。
 
 ## 2. 公共模型同步示例
 

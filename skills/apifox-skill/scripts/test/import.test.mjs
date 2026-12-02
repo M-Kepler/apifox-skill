@@ -414,29 +414,44 @@ test("CLI loads explicit environment credentials without a persistent config", a
     assert.equal(state.imports, 0);
   }));
 
-test("CLI reads config credentials and supports authorized writes", async () =>
+test("CLI falls back to the skill .env and keeps process variables first", async () =>
   fixture(async (options, state) => {
     const input = path.join(options.workDir, "input.json");
     writeFileSync(input, JSON.stringify(source));
-    writeFileSync(
-      path.join(options.workDir, "config.json"),
-      JSON.stringify({
-        token: options.token,
-        baseUrl: options.baseUrl,
-        projects: [{ id: "123", name: "demo" }],
-      }),
+    writeFileSync(path.join(options.workDir, ".env"), [
+      "APIFOX_API_KEY=afs-file-token",
+      "APIFOX_PROJECT_ID=123",
+      `APIFOX_API_BASE_URL=${options.baseUrl}`,
+    ].join("\n"));
+    const result = await cli(
+      [`--input=${input}`, `--work-dir=${options.workDir}`],
+      {
+        CLAUDE_SKILL_DIR: options.workDir,
+        APIFOX_API_KEY: options.token,
+        APIFOX_PROJECT_ID: "",
+        APIFOX_API_BASE_URL: "",
+      },
     );
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, "preview");
+    assert.equal(state.imports, 0);
+  }));
+
+test("CLI uses environment credentials and supports authorized writes", async () =>
+  fixture(async (options, state) => {
+    const input = path.join(options.workDir, "input.json");
+    writeFileSync(input, JSON.stringify(source));
     const result = await cli(
       [
-        "--project-name=demo",
+        "--project-id=123",
         `--input=${input}`,
         "--allow-write",
         `--work-dir=${options.workDir}`,
       ],
       {
         CLAUDE_SKILL_DIR: options.workDir,
-        APIFOX_API_KEY: "",
-        APIFOX_API_BASE_URL: "",
+        APIFOX_API_KEY: options.token,
+        APIFOX_API_BASE_URL: options.baseUrl,
       },
     );
     assert.equal(result.code, 0, result.stderr);
@@ -470,6 +485,13 @@ test("fetch and config commands can start from existing environment credentials"
         ),
       ),
     );
+    const cached = await cli(
+      ["--project-id=123", "--index"],
+      env,
+      "read-project.mjs",
+    );
+    assert.equal(cached.code, 0, cached.stderr);
+    assert.equal(JSON.parse(cached.stdout).title, "Demo");
     const config = await cli(
       [],
       { ...env, APIFOX_PROJECT_ID: "123" },
@@ -478,4 +500,26 @@ test("fetch and config commands can start from existing environment credentials"
     assert.equal(config.code, 0, config.stderr);
     assert.equal(JSON.parse(config.stdout).status, "ready");
     assert.equal(state.imports, 0);
+  }));
+
+test("request CLI reads credentials from .env when process variables are missing", async () =>
+  fixture(async (options) => {
+    writeFileSync(path.join(options.workDir, ".env"), [
+      `APIFOX_API_KEY=${options.token}`,
+      "APIFOX_PROJECT_ID=123",
+      `APIFOX_API_BASE_URL=${options.baseUrl}`,
+    ].join("\n"));
+    const result = await cli(
+      ["--environment=dev", "--path=/books"],
+      {
+        CLAUDE_SKILL_DIR: options.workDir,
+        APIFOX_API_KEY: "",
+        APIFOX_PROJECT_ID: "",
+        APIFOX_API_BASE_URL: "",
+      },
+      "run-request.mjs",
+    );
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /读取 Apifox 环境失败/);
+    assert.doesNotMatch(result.stderr, /APIFOX_API_KEY|config.json/);
   }));

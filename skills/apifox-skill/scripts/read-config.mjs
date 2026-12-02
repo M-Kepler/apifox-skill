@@ -1,35 +1,25 @@
 #!/usr/bin/env node
 
-/**
- * Apifox skill config reader.
- *
- * Reads and validates config.json at the skill root, then prints a JSON
- * summary suitable for SKILL.md consumption.
- *
- * Output: single JSON object on stdout.
- * Exit 0 = ready, 1 = not ready.
- */
+/** 检查 Apifox 环境变量，不输出令牌。 */
+import { checkConfig } from "./lib/config.mjs";
 
-import { checkConfig, CONFIG_PATH } from "./lib/config.mjs";
+if (process.argv.includes("-h") || process.argv.includes("--help")) {
+  console.log("Usage: node read-config.mjs\n检查 APIFOX_API_KEY、APIFOX_PROJECT_ID 和可选的 APIFOX_API_BASE_URL");
+  process.exit(0);
+}
 
 const result = checkConfig();
-
 if (!result.ok) {
   console.log(JSON.stringify({
     status: "not_ready",
-    configPath: CONFIG_PATH,
     error: result.error,
-    nextStep: "运行 /apifox-skill 或 node scripts/init.mjs 完成初始化。",
+    nextStep: "设置 APIFOX_API_KEY、APIFOX_PROJECT_ID 和可选的 APIFOX_API_BASE_URL",
   }, null, 2));
-  process.exit(1);
+  process.exitCode = 1;
+} else {
+  console.log(JSON.stringify({
+    status: "ready",
+    baseUrl: result.config.baseUrl,
+    projectId: result.config.projectId,
+  }, null, 2));
 }
-
-console.log(JSON.stringify({
-  status: "ready",
-  configPath: CONFIG_PATH,
-  tokenPreview: `${result.config.token.slice(0, 6)}…${result.config.token.slice(-4)}`,
-  baseUrl: process.env.APIFOX_API_BASE_URL || result.config.baseUrl || "https://api.apifox.com",
-  projectCount: result.config.projects.length,
-  projects: result.config.projects,
-}, null, 2));
-process.exit(0);

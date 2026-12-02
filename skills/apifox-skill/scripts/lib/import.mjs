@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { SKILL_ROOT } from "./config.mjs";
+import { SKILL_ROOT, envValue } from "./config.mjs";
 import { exportProjectOpenAPI, importProjectOpenAPI } from "./apifox.mjs";
 
 const METHODS = new Set([
@@ -240,9 +240,9 @@ export async function syncProjectOpenAPI({
   const spec = prepareSpec(source, schemaNames, includeEndpoints);
   const root =
     workDir ||
-    process.env.APIFOX_WORK_DIR ||
-    (process.env.AI_WORKDIR
-      ? path.join(process.env.AI_WORKDIR, "skill", "apifox-skill")
+    envValue("APIFOX_WORK_DIR") ||
+    (envValue("AI_WORKDIR")
+      ? path.join(envValue("AI_WORKDIR"), "skill", "apifox-skill")
       : path.join(SKILL_ROOT, ".output"));
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(path.join(path.resolve(root), "import-"));
