@@ -1,6 +1,6 @@
 ---
 name: apifox-skill
-description: "Use when the user requests Apifox API documentation, calls to documented endpoints, OpenAPI import, shared data models or enums, model references, or updates to Apifox interface definitions, including private deployments. 适用于读取接口文档、新建或更新数据模型、公共枚举及关联接口。"
+description: "Use when the user requests Apifox API documentation, calls to documented endpoints, OpenAPI import, shared data models or enums, model references, or updates and deletion of Apifox interface definitions, including private deployments. 适用于读取接口文档、新建或更新数据模型、公共枚举及关联接口，以及按 ID 删除接口定义。"
 disable-model-invocation: true
 allowed-tools: Bash(node *)
 argument-hint: "[--project-id=123]"
@@ -10,11 +10,11 @@ argument-hint: "[--project-id=123]"
 
 ## 执行入口
 
-读取文档、调用业务接口、修改 Apifox 项目定义是三类操作。修改模型或接口定义使用内置 `scripts/import-openapi.mjs`，调用业务接口使用 `scripts/run-request.mjs`。
+读取文档、调用业务接口、修改 Apifox 项目定义是三类操作。新建或更新模型和接口定义使用 `scripts/import-openapi.mjs`，删除接口定义使用 `scripts/delete-endpoint.mjs`，调用业务接口使用 `scripts/run-request.mjs`。
 
 普通使用先执行目标脚本 `-h`，参数和默认值以帮助输出为准。检查环境变量使用 `read-config.mjs`。普通使用不读取 `scripts/` 源码；仅在修改脚本或诊断脚本故障时读取。通过 `node` 调用脚本。
 
-用户明确要求创建模型、修改接口或关联引用，即授权对应写入范围；完成预览后可直接使用写入选项，无需重复索要确认。只读或预览请求不启用写入。
+用户明确要求创建模型、修改接口或关联引用，即授权对应写入范围；完成预览后可直接使用写入选项，无需重复索要确认。只读或预览请求不启用写入。删除须有用户对目标接口的明确授权；用户已明确要求删除旧接口时，核对身份和预览后即可执行，不重复确认。
 
 ## 概览
 
@@ -28,6 +28,7 @@ argument-hint: "[--project-id=123]"
 - `scripts/refresh-project.mjs`：强制刷新缓存
 - `scripts/run-request.mjs`：使用 Apifox 环境调用文档中的接口并输出响应
 - `scripts/import-openapi.mjs`：预览或导入模型及可选接口，自动备份、检查统计并回读验证
+- `scripts/delete-endpoint.mjs`：按 ID 定点删除接口，默认预览，核对身份并验证只删除目标
 
 ## 斜杠命令 `/apifox-skill`
 
@@ -134,9 +135,25 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 
 接口导入目前只支持 `schemas` 组件及内联参数/响应，不支持 security 或其它组件引用；遇到不支持结构会在写入前报错。完整输入中的无关模型也会被覆盖，应准备最小输入或使用帮助中的模型选择功能。
 
+### 回读等价差异
+
+目标接口回读允许 Apifox 已知的等价变化：缺省的 `deprecated:false`、无根级认证时的 `security:[]`、空响应头对象、请求体及非路径参数的 `required:false`、媒体或参数示例中与示例 key 同名的自动标题，以及响应显示名和顺序等展示字段。规范化限定于 OpenAPI 对应位置，示例 `value` 和 schema 的 `required` 保持完整比较。
+
+自动继承的请求头仅在所有既有接口均出现同名头、且相同可选定义至少在两个接口出现时接纳；旧接口可以有其它覆盖定义。输入或路径级已声明的同名参数不会被当作自动继承忽略。未知头、必填头、参数 schema 变化或认证变化仍报错。非目标接口、模型和项目字段保持严格比较；少于两个既有接口或证据不足时保留差异并停止，不猜测放行。
+
+## 按 ID 删除接口定义
+
+1. 执行 `node "${CLAUDE_SKILL_DIR}/scripts/delete-endpoint.mjs" -h`，按帮助准备项目 ID、接口 ID 和预期 Method + Path。核对当前接口身份，不能只凭接口名称猜 ID。
+2. 默认运行预览：保存完整接口详情和项目 OpenAPI，核对目标项目、接口、方法、路径及所在目录。目标不存在或身份不符时停止。
+3. 用户已授权该目标删除时，启用写入。内置流程重新读取完整详情和项目，发现并发变化即停止；仅发送一次 DELETE，不使用导入的 `deleteUnmatchedResources` 删除单个接口。
+4. 只有 `status=verified` 才报告完成：回读确认准确的 Method + Path 消失，其它接口、模型、项目字段保持不变。报告删除的 ID、方法、路径和证据目录。
+
+备份含完整接口详情，OpenAPI 本身不能恢复全部 Apifox 私有字段。Windows 上写备份前收紧证据目录 ACL，仅保留当前用户；权限设置失败则停止。写入请求失败、重定向、非 JSON、身份变化或回读差异均停止并保留证据；远端可能已经删除，必须先检查回读状态，不自动重发或恢复。写前复核不能消除检查与删除之间的并发窗口，替换接口也不构成原子事务。
+
 ### 部署差异与依据
 
 - 导入使用 `/v1/projects/{projectId}/import-openapi`，版本头 `X-Apifox-Api-Version: 2024-03-28`。该路径在公有云文档和实际私有化部署中均有依据。
+- 接口详情与定点删除使用 `GET/DELETE /api/v1/projects/{projectId}/http-apis/{endpointId}`，附带 `X-Project-Id`，沿用 `2024-03-28` 版本头。本地 Apifox CLI 2.2.12 路由定义及已完成的私有部署操作已验证该路径；CLI 的较新默认版本头在该部署返回参数错误，无需额外安装或登录 CLI。
 - 当前导出客户端沿用 `/api/v1/projects/{projectId}/export-openapi`；不能把导出路径的 `/api` 前缀套给导入。
 - 导入不跟随重定向，不猜测备用写入路径，不自动重发写请求。失败后先查看证据和部署版本；脚本缺陷应修复在 skill 内，避免每次临时拼请求。
 - 官方参考：[导入 API](https://apifox-openapi.apifox.cn/api-173409873.md)、[数据模型引用](https://docs.apifox.com/build-data-schemas.md)、[公共枚举](https://docs.apifox.com/5837930m0.md)。官方文档中的请求示例与字段枚举冲突时，以字段 schema 为准。
@@ -177,11 +194,16 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
     ├── refresh-project.mjs # 刷新缓存
     ├── run-request.mjs     # 按环境调用接口
     ├── import-openapi.mjs  # 预览、导入、备份与回读验证
+    ├── delete-endpoint.mjs # 按 ID 删除、身份核对与回读验证
     ├── lib/
     │   ├── config.mjs      # 环境变量读取与校验
     │   ├── apifox.mjs      # Apifox Open API 客户端
+    │   ├── import.mjs      # 导入及目标内容验证
+    │   ├── delete.mjs      # 定点删除及变更范围验证
     │   └── cache.mjs       # 本地缓存管理
     └── test/
+        ├── import.test.mjs # 导入离线回归
+        ├── delete.test.mjs # 删除离线回归
         └── e2e.mjs         # 端到端测试
 ```
 
@@ -191,3 +213,4 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 - [ ] 用自然语言请求时，AI 自动调用 `fetch-project` / `read-project`
 - [ ] AI 能基于接口文档生成代码
 - [ ] 模型或接口写入通过内置导入命令执行，检查 verified 结果及间接引用范围
+- [ ] 接口定义删除通过内置删除命令执行，核对目标身份、verified 结果及非目标不变证据

@@ -105,6 +105,61 @@ export async function importProjectOpenAPI({
   return result;
 }
 
+/** 定点接口请求沿用兼容版本头；不重定向、不重试、不反射服务端原始响应。 */
+async function endpointRequest(
+  {
+    projectId,
+    endpointId,
+    token,
+    baseUrl = defaultBaseUrl(),
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  },
+  method,
+) {
+  if (!/^\d+$/.test(projectId) || !/^\d+$/.test(endpointId))
+    throw new Error("projectId 和 endpointId 必须是纯数字");
+  let res;
+  try {
+    res = await fetchWithTimeout(
+      new URL(`/api/v1/projects/${projectId}/http-apis/${endpointId}`, baseUrl),
+      {
+        method,
+        redirect: "manual",
+        headers: { ...authHeaders(token), "X-Project-Id": String(projectId) },
+        timeoutMs,
+      },
+    );
+  } catch {
+    throw new Error(
+      `Apifox 接口 ${method} 请求失败；未重试，远端状态需回读确认`,
+    );
+  }
+  if (!res.ok)
+    throw new Error(`Apifox 接口 ${method} HTTP ${res.status}；未重试`);
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error(`Apifox 接口 ${method} 响应不是 JSON`);
+  let result;
+  try {
+    result = await res.json();
+  } catch {
+    throw new Error(`Apifox 接口 ${method} 响应 JSON 无效`);
+  }
+  if (!result || result.success !== true)
+    throw Object.assign(
+      new Error(`Apifox 接口 ${method} 失败：success 必须为 true`),
+      { result },
+    );
+  return result;
+}
+
+export function getProjectEndpoint(options) {
+  return endpointRequest(options, "GET");
+}
+
+export function deleteProjectEndpointById(options) {
+  return endpointRequest(options, "DELETE");
+}
+
 /**
  * POST /api/v1/projects/{projectId}/export-openapi
  *

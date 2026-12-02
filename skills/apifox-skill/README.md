@@ -1,6 +1,6 @@
 # Apifox 文档与模型同步
 
-支持读取项目文档、调用指定环境的业务接口，以及新建或更新公共数据模型、枚举与接口定义。运行环境为 Node.js 18 及以上，无新增依赖。
+支持读取项目文档、调用指定环境的业务接口，以及新建或更新公共数据模型、枚举与接口定义，按 ID 删除接口定义。运行环境为 Node.js 18 及以上，无新增依赖。
 
 ## 1. 使用入口
 
@@ -8,6 +8,7 @@
 
 ```bash
 node scripts/import-openapi.mjs -h
+node scripts/delete-endpoint.mjs -h
 node scripts/fetch-project.mjs -h
 node scripts/run-request.mjs -h
 ```
@@ -30,19 +31,37 @@ node scripts/import-openapi.mjs --project-id=123456 --input=models.openapi.json 
 
 默认仅同步模型，既有接口引用会自动生效。需要修改接口请求或响应本身时，按帮助显式启用接口导入。普通 JSON Schema 不支持直接作为输入，需包装为 OpenAPI 3 文档；外部引用、security 及非 schema 组件暂不支持接口导入。
 
-## 3. 结果与恢复
+## 3. 按 ID 删除接口示例
 
-预览返回 `status=preview`；写入只有在统计和回读校验通过后才返回 `status=verified`。证据保存在独立工作目录中，包括 `before.json`、`input.json`、`plan.json`，以及写入后的结果、回读和报告。失败时保留错误与尽可能取得的回读证据。
+先核对接口 ID 与 Method + Path，预览不写远端：
 
-重定向、HTML、部分失败、统计不符和回读差异都会使命令失败。此时先读取证据和线上状态，再决定补救；命令不自动重试写入，也不会用旧备份覆盖其他人的编辑。写前复核可以检测准备期间的变化，但 Apifox 没有在此流程提供条件写入，仍应避免多人同时编辑相同资源。
+```bash
+node scripts/delete-endpoint.mjs --project-id=123456 --endpoint-id=789 --expected-method=POST --expected-path=/old
+```
+
+用户已授权删除该接口后，用同样的目标参数启用写入：
+
+```bash
+node scripts/delete-endpoint.mjs --project-id=123456 --endpoint-id=789 --expected-method=POST --expected-path=/old --allow-write
+```
+
+命令保存完整接口详情与项目 OpenAPI，写前再次检查身份、详情及项目变化，DELETE 只调用一次。Windows 上保存前收紧证据目录 ACL，仅保留当前用户；失败则停止。回读必须确认仅目标 operation 消失，同路径的其它方法也须保留。不要用导入时删除未匹配资源的选项代替定点删除。Git Bash 可用 `MSYS_NO_PATHCONV=1` 防止路径参数被改写。
+
+## 4. 结果与恢复
+
+预览返回 `status=preview`；写入只有在统计和回读校验通过后才返回 `status=verified`。证据保存在独立工作目录中，包括 `before.json`、`input.json`、`plan.json`，以及写入后的结果、回读和报告。删除流程另保存 `endpoint-before.json` 完整接口详情，`plan.json` 记录目标身份。失败时保留错误与尽可能取得的回读证据。
+
+导入仅规范化目标接口的已知 OpenAPI 默认值、自动示例标题和有历史证据的可选公共头；schema 约束、示例业务数据和非目标资源不会因此放宽。详细条件见 [SKILL.md](SKILL.md)。
+
+重定向、HTML、部分失败、统计不符和回读差异都会使命令失败。此时先读取证据和线上状态，再决定补救；命令不自动重试写入，也不会用旧备份覆盖其他人的编辑。写前复核可以检测准备期间的变化，但 Apifox 没有在此流程提供条件写入或条件删除，仍应避免多人同时编辑相同资源。
 
 私有化部署中，导出走 `/api/v1/.../export-openapi`，导入走 `/v1/.../import-openapi`；不要根据导出路径猜导入路径。官方依据已链接在 SKILL.md。
 
-## 4. 验证
+## 5. 验证
 
 ```bash
-node --test scripts/test/import.test.mjs
+node --test scripts/test/*.test.mjs
 node scripts/test/e2e.mjs
 ```
 
-测试使用本地 HTTP 服务，覆盖预览、模型和接口导入、引用依赖、部分失败、重定向、并发修改及非目标变更，不修改真实项目。
+测试使用本地 HTTP 服务，覆盖预览、模型和接口导入、引用依赖、部分失败、重定向、并发修改、按 ID 删除的身份和范围检查、默认值规范化与非目标变更，不修改真实项目。
