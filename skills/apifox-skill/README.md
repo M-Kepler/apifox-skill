@@ -11,6 +11,7 @@ node scripts/import-openapi.mjs -h
 node scripts/delete-endpoint.mjs -h
 node scripts/fetch-project.mjs -h
 node scripts/run-request.mjs -h
+node scripts/resolve-doc-link.mjs -h
 ```
 
 脚本可从任意目录通过绝对路径运行。连接设置先从进程环境变量读取，缺失时读取技能目录的 `.env`：`APIFOX_API_KEY` 与 `APIFOX_PROJECT_ID` 必填，`APIFOX_API_BASE_URL` 可选。可参考 [.env.example](.env.example) 准备 `.env`；`--project-id` 可覆盖默认项目 ID。`CLAUDE_SKILL_DIR` 可指定技能目录。
@@ -65,3 +66,14 @@ node scripts/test/e2e.mjs
 ```
 
 测试使用本地 HTTP 服务，覆盖预览、模型和接口导入、引用依赖、部分失败、重定向、并发修改、按 ID 删除的身份和范围检查、默认值规范化与非目标变更，不修改真实项目。
+
+
+## 6. 发布接口文档链接
+
+用 `resolve-doc-link.mjs` 查询指定项目、方法和路径的发布页。脚本先读取项目导出确认接口存在，再读取项目文档站列表、发布目录和目标页。只有页面标题、项目与站点、接口 ID、方法和路径核验通过才输出 `status=verified` 与 `url`。
+
+发布目录提供实际页面地址，适用于不同项目采用不同页面命名的情况。运行页字段 `x-run-in-apifox` 不能替代发布文档地址。多个发布站点返回待选择状态，接口未发布返回 `unpublished`，两种状态均非零退出且不输出交付 URL。
+
+脚本无新增依赖，使用 Node.js 内置 fetch 读取 HTML，解析 SSR 的 JSON 数据而不执行页面 JavaScript。已验证私有部署的项目文档站列表路由来自同机 Apifox CLI 的 `listDocsSites`，项目目录及正文使用站点实际输出的数据；不依赖 `export-mcp-data`。其他部署、自定义域名或多版本入口可按帮助指定站点 URL。站点需要单独访问授权或 SSR 布局未知时报告核验失败，不能保证对所有部署自动发现。
+
+文档页请求不携带 Apifox API 令牌，不跟随跳转。回归覆盖两种页面格式、目录重复节点、站点选择、接口未发布、登录/重定向、页面身份及内容不匹配。真实项目验证仅执行项目导出与页面读取，不执行接口业务请求。

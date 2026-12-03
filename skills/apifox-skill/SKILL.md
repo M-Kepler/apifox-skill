@@ -1,6 +1,6 @@
 ---
 name: apifox-skill
-description: "Use when the user requests Apifox API documentation, calls to documented endpoints, OpenAPI import, shared data models or enums, model references, or updates and deletion of Apifox interface definitions, including private deployments. 适用于读取接口文档、新建或更新数据模型、公共枚举及关联接口，以及按 ID 删除接口定义。"
+description: "Use when the user requests Apifox API documentation, calls to documented endpoints, OpenAPI import, shared data models or enums, model references, or updates and deletion of Apifox interface definitions, including private deployments. 适用于读取接口文档、新建或更新数据模型、公共枚举及关联接口，以及按 ID 删除接口定义、查找并核验已发布接口文档链接。"
 disable-model-invocation: true
 allowed-tools: Bash(node *)
 argument-hint: "[--project-id=123]"
@@ -29,6 +29,7 @@ argument-hint: "[--project-id=123]"
 - `scripts/run-request.mjs`：使用 Apifox 环境调用文档中的接口并输出响应
 - `scripts/import-openapi.mjs`：预览或导入模型及可选接口，自动备份、检查统计并回读验证
 - `scripts/delete-endpoint.mjs`：按 ID 定点删除接口，默认预览，核对身份并验证只删除目标
+- `scripts/resolve-doc-link.mjs`：按项目、HTTP 方法和路径查找发布目录中的实际链接，核验目标页面
 
 ## 斜杠命令 `/apifox-skill`
 
@@ -116,6 +117,18 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 
 私有化部署用 `APIFOX_API_BASE_URL` 配置 Apifox Open API 地址；业务请求地址从所选环境读取。Git Bash 中以 `/` 开头的 `--path` 可能被 MSYS 改写，使用 `MSYS_NO_PATHCONV=1`。
 
+## 交付接口文档链接
+
+用户查看接口或完成接口同步后，执行 `node scripts/resolve-doc-link.mjs -h`，按帮助传入项目、HTTP 方法和 OpenAPI 路径。同步回读和文档链接核验分别报告结果；同步成功后仍需核验发布页。
+
+- 先从目标项目列出已发布文档站，再从站点目录按 Method + Path 取实际页面链接。脚本核对目标页的项目、站点、接口 ID、方法、路径和页面标题。
+- 仅 `status=verified` 中的 `url` 可以作为用户查看接口文档的链接。输出中同时保留项目 ID、站点 ID、接口 ID 和方法、路径，便于追溯。
+- `x-run-in-apifox` 是项目运行页，不能作为文档交付链接。不能硬编码另一项目的站点 ID，也不能根据接口 ID 猜测 `e0` 或 `api-` 等页面格式。
+- 多个已发布站点时，脚本返回 `site_selection_required` 及站点元信息。按用户指定的站点选择；无明确目标时询问一次。接口尚未进入发布目录时，返回 `unpublished`，明确说明后停止链接交付。
+- 默认入口适用于已验证的 `/apidoc/docs-site/{siteId}` 私有部署路由。自定义域名、其他部署或多版本文档用帮助中的站点入口参数指定，随后按同样流程核验。入口不兼容、站点要求登录或页面身份不匹配时报告原因。
+- API 令牌仅发送到配置的 Apifox API 地址；获取文档页不发送该令牌，不跟随页面重定向。站点访问授权与 API 令牌分别处理。
+- 跨项目实测已观察到同一部署同时使用 `.../{endpointId}e0` 和 `.../api-{endpointId}` 两种链接。此事实用于回归验证，不是拼接规则。
+
 ## 项目选择
 
 默认使用 `APIFOX_PROJECT_ID`。指定其他项目时传入 `--project-id=123456`。
@@ -195,15 +208,18 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
     ├── run-request.mjs     # 按环境调用接口
     ├── import-openapi.mjs  # 预览、导入、备份与回读验证
     ├── delete-endpoint.mjs # 按 ID 删除、身份核对与回读验证
+    ├── resolve-doc-link.mjs # 查找并核验发布页链接
     ├── lib/
     │   ├── config.mjs      # 环境变量读取与校验
     │   ├── apifox.mjs      # Apifox Open API 客户端
     │   ├── import.mjs      # 导入及目标内容验证
     │   ├── delete.mjs      # 定点删除及变更范围验证
+    │   ├── docs-link.mjs   # 发布站点发现、目录取链及页面身份核验
     │   └── cache.mjs       # 本地缓存管理
     └── test/
         ├── import.test.mjs # 导入离线回归
         ├── delete.test.mjs # 删除离线回归
+        ├── docs-link.test.mjs # 多项目链接及失败分支回归
         └── e2e.mjs         # 端到端测试
 ```
 
@@ -214,3 +230,5 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 - [ ] AI 能基于接口文档生成代码
 - [ ] 模型或接口写入通过内置导入命令执行，检查 verified 结果及间接引用范围
 - [ ] 接口定义删除通过内置删除命令执行，核对目标身份、verified 结果及非目标不变证据
+
+- [ ] 交付的接口文档链接来自 `resolve-doc-link.mjs` 的 `verified` 结果；未发布、访问受限或多站点待选择时明确说明。

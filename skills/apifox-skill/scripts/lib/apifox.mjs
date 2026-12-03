@@ -258,3 +258,34 @@ export async function fetchRemoteOAS({ url, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   }
   return res.json();
 }
+
+/** 只读列出项目的文档站；返回必要元信息，避免暴露站点访问设置。 */
+export async function listProjectDocsSites({
+  projectId,
+  token,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  if (!/^\d+$/.test(String(projectId)))
+    throw new Error("projectId 必须是纯数字");
+  const res = await fetchWithTimeout(
+    new URL(`/api/v1/projects/${projectId}/docs-sites`, baseUrl),
+    {
+      redirect: "manual",
+      headers: { ...authHeaders(token), "X-Project-Id": String(projectId) },
+      timeoutMs,
+    },
+  );
+  if (!res.ok) throw new Error(`读取项目文档站失败：HTTP ${res.status}`);
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error("文档站列表响应不是 JSON");
+  const result = await res.json();
+  if (result.success !== true || !Array.isArray(result.data))
+    throw new Error("文档站列表响应格式无效");
+  return result.data.map((site) => ({
+    id: String(site.id),
+    projectId: String(site.projectId),
+    name: site.name,
+    status: site.status,
+  }));
+}
