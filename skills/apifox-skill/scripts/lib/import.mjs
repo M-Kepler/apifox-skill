@@ -5,6 +5,12 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { SKILL_ROOT, envValue } from "./config.mjs";
 import { exportProjectOpenAPI, importProjectOpenAPI } from "./apifox.mjs";
 
+import {
+  preserveMultipartProse,
+  planMultipart,
+  repairMultipart,
+} from "./multipart.mjs";
+
 const METHODS = new Set([
   "get",
   "post",
@@ -364,6 +370,85 @@ function verifyReadback(before, after, spec, includeEndpoints) {
     throw new Error("回读验证失败：非目标项目字段发生变更");
 }
 
+// OpenAPI 3.0 把 3.1 的单类型加 null 表示成 nullable。只匹配成对的 Schema 节点。
+function alignNullable(schema, exported) {
+  if (!schema || !exported) return;
+  if (
+    Array.isArray(schema.type) &&
+    schema.type.length === 2 &&
+    schema.type.includes("null") &&
+    !Object.hasOwn(schema, "nullable") &&
+    exported.nullable === true &&
+    schema.type.find((type) => type !== "null") === exported.type
+  ) {
+    schema.type = exported.type;
+    schema.nullable = true;
+  }
+  for (const [key, field] of Object.entries(schema.properties ?? {}))
+    alignNullable(field, exported.properties?.[key]);
+  alignNullable(schema.items, exported.items);
+}
+
+// 先校验整个项目，再定点补写，避免请求结构或其它资源已发生变化时继续修改。
+async function verifyMultipartImport(
+  before,
+  after,
+  spec,
+  connection,
+  save,
+  read,
+) {
+  const projected = structuredClone(spec);
+  const plans = [];
+  for (const [url, item] of Object.entries(projected.paths)) {
+    for (const [method, operation] of Object.entries(item)) {
+      if (!METHODS.has(method)) continue;
+      const actual = after.paths?.[url]?.[method];
+      const plan = planMultipart(
+        operation,
+        actual,
+        connection.projectId,
+        method,
+        url,
+      );
+      if (!plan) continue;
+      if (spec.openapi.startsWith("3.1.") && after.openapi.startsWith("3.0.")) {
+        for (const [code, response] of Object.entries(
+          operation.responses ?? {},
+        ))
+          for (const [type, media] of Object.entries(response.content ?? {}))
+            alignNullable(
+              media.schema,
+              actual.responses?.[code]?.content?.[type]?.schema,
+            );
+      }
+      plans.push(plan);
+    }
+  }
+  if (!plans.length) {
+    verifyReadback(before, after, projected, true);
+    return [];
+  }
+  const initial = structuredClone(after);
+  for (const plan of plans) {
+    const operation = initial.paths[plan.url][plan.method];
+    for (const name of plan.placeholders)
+      delete operation.requestBody.content["multipart/form-data"].schema
+        .properties[name].example;
+  }
+  verifyReadback(before, initial, projected, true);
+  save("multipart-plan.json", plans);
+  for (const plan of plans) {
+    const actual = after.paths[plan.url][plan.method];
+    await repairMultipart(connection, plan, actual, save);
+    projected.paths[plan.url][plan.method].description = plan.description;
+  }
+  const final = await read();
+  save("after.json", final);
+  verifyReadback(before, final, projected, true);
+  return plans.map(({ method, url, omitted }) => ({ method, url, omitted }));
+}
+
 /** 每次调用生成独立目录，失败时不清理，便于检查实际写入状态。 */
 export async function syncProjectOpenAPI({
   projectId,
@@ -399,6 +484,11 @@ export async function syncProjectOpenAPI({
   try {
     const before = await read();
     save("before.json", before);
+    for (const [url, item] of Object.entries(spec.paths)) {
+      for (const [method, operation] of Object.entries(item))
+        if (METHODS.has(method))
+          preserveMultipartProse(operation, before.paths?.[url]?.[method]);
+    }
     save("input.json", spec);
     const plan = {
       schemas: changes(
@@ -458,13 +548,24 @@ export async function syncProjectOpenAPI({
       Object.entries(expected).some(([key, value]) => counters[key] !== value)
     )
       throw new Error("导入统计与计划不符，需检查模型匹配和覆盖范围");
-    verifyReadback(before, after, spec, includeEndpoints);
+    let multipart = [];
+    if (includeEndpoints)
+      multipart = await verifyMultipartImport(
+        before,
+        after,
+        spec,
+        { projectId, token, baseUrl },
+        save,
+        read,
+      );
+    else verifyReadback(before, after, spec, false);
     const report = {
       status: "verified",
       workDir: dir,
       projectId,
       plan,
       counters,
+      ...(multipart.length ? { multipart } : {}),
     };
     save("report.json", report);
     return report;

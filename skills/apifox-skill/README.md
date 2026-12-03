@@ -58,6 +58,8 @@ node scripts/delete-endpoint.mjs --project-id=123456 --endpoint-id=789 --expecte
 
 私有化部署中，导出走 `/api/v1/.../export-openapi`，导入走 `/v1/.../import-openapi`；不要根据导出路径猜导入路径。官方依据已链接在 SKILL.md。
 
+multipart 接口沿用同一导入命令。私有部署导出的表单说明或具名示例有缺项时，查看返回的 `multipart[].omitted` 和线上接口说明中的“上传约定”。脚本保留示例名称和值，核对原生详情后再从 OpenAPI 回读。重复同步复用同一说明区段。[详细规则](SKILL.md#multipart-表单说明与请求示例)
+
 ## 5. 验证
 
 ```bash
@@ -66,7 +68,6 @@ node scripts/test/e2e.mjs
 ```
 
 测试使用本地 HTTP 服务，覆盖预览、模型和接口导入、引用依赖、部分失败、重定向、并发修改、按 ID 删除的身份和范围检查、默认值规范化与非目标变更，不修改真实项目。
-
 
 ## 6. 发布接口文档链接
 

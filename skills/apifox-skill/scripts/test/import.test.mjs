@@ -65,6 +65,7 @@ async function fixture(run, mode = "normal") {
     imports: 0,
     exports: 0,
     bodies: [],
+    descriptionUpdates: [],
   };
   if (mode === "first") delete state.spec.components;
   if (typeof mode === "object") mode.before?.(state.spec);
@@ -75,6 +76,31 @@ async function fixture(run, mode = "normal") {
       if (mode === "concurrent" && state.exports === 2)
         state.spec.components.schemas.Other.enum = ["changed"];
       res.end(JSON.stringify(state.spec));
+      return;
+    }
+    // 私有部署通过接口详情更新说明，导入和原生写入分别计数。
+    if (req.url === "/api/v1/projects/123/http-apis/456" && mode.multipart) {
+      const op = state.spec.paths["/upload"].post;
+      if (req.method === "PUT") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const patch = JSON.parse(body);
+        state.descriptionUpdates.push(patch);
+        op.description = patch.description;
+        mode.afterDescription?.(op);
+      }
+      res.end(
+        JSON.stringify({
+          success: true,
+          data: {
+            id: mode.nativeId ?? 456,
+            projectId: 123,
+            method: "post",
+            path: "/upload",
+            description: op.description,
+          },
+        }),
+      );
       return;
     }
     if (req.url === "/v1/projects/123/import-openapi") {
@@ -932,6 +958,297 @@ test("rejects duplicate shared-header identities even when both variants are kno
           ...sharedHeader,
           example: "alternate",
         });
+      },
+    },
+  ));
+
+// 用同一份表单契约验证可完整导出的部署及已知的私有部署差异。
+function multipartOptions(options) {
+  const requestBody = {
+    required: true,
+    description: "上传请求体说明",
+    content: {
+      "multipart/form-data": {
+        schema: {
+          type: "object",
+          description: "表单字段对应关系",
+          required: ["books"],
+          properties: {
+            books: {
+              type: "array",
+              items: { $ref: "#/components/schemas/Book" },
+            },
+          },
+        },
+        encoding: { books: { contentType: "application/json" } },
+        examples: {
+          nas: {
+            summary: "NAS 路径",
+            value: { books: [{ format: "PDF", path: "volume/first" }] },
+          },
+          local: {
+            value: {
+              books: [{ format: "EPUB", cover: "cover.png", opacity: 0 }],
+            },
+          },
+        },
+      },
+    },
+  };
+  options.spec.paths = {
+    "/upload": {
+      post: {
+        description: "原接口说明",
+        requestBody,
+        responses: { 200: { description: "OK" } },
+      },
+    },
+  };
+  return { ...options, includeEndpoints: true, allowWrite: true };
+}
+
+function lossyMultipart(spec) {
+  const op = spec.paths["/upload"].post;
+  op["x-run-in-apifox"] = "http://example/web/project/123/apis/api-456-run";
+  const media = op.requestBody.content["multipart/form-data"];
+  delete op.requestBody.description;
+  delete media.schema.description;
+  delete media.examples;
+}
+
+// 支持标准 OpenAPI 导出的服务无需修改接口说明。
+test("complete multipart export needs no description update", async () =>
+  fixture(
+    async (options, state) => {
+      const input = multipartOptions(options);
+      assert.equal((await sync(input)).status, "verified");
+      assert.equal(state.imports, 1);
+      assert.deepEqual(state.descriptionUpdates, []);
+      assert.equal(state.spec.paths["/upload"].post.description, "原接口说明");
+    },
+    { multipart: true },
+  ));
+
+test("multipart omissions recover all examples and preserve manual notes on resync", async () =>
+  fixture(
+    async (options, state) => {
+      const input = multipartOptions(options);
+      const body = input.spec.paths["/upload"].post.requestBody;
+      const examples = body.content["multipart/form-data"].examples;
+      const preview = await sync({ ...input, allowWrite: false });
+      assert.equal(preview.status, "preview");
+      assert.equal(state.imports, 0);
+      assert.deepEqual(state.descriptionUpdates, []);
+      assert.equal((await sync(input)).status, "verified");
+      const op = state.spec.paths["/upload"].post;
+      assert.equal(state.imports, 1);
+      assert.equal(state.descriptionUpdates.length, 1);
+      assert.deepEqual(state.descriptionUpdates[0], {
+        description: op.description,
+      });
+      for (const text of [
+        "nas",
+        "local",
+        "volume/first",
+        "cover.png",
+        "NAS 路径",
+      ]) {
+        assert.ok(op.description.includes(text), text);
+      }
+      op.description += "\n\n联调人员补充";
+      examples.nas.value.books[0].path = "volume/updated";
+      assert.equal((await sync(input)).status, "verified");
+      const description = state.spec.paths["/upload"].post.description;
+      for (const text of [
+        "原接口说明",
+        "上传请求体说明",
+        "表单字段对应关系",
+        "联调人员补充",
+        "volume/updated",
+        "cover.png",
+      ]) {
+        assert.equal(description.split(text).length - 1, 1, text);
+      }
+      assert.ok(!description.includes("volume/first"));
+      assert.equal(state.imports, 2);
+    },
+    { multipart: true, after: lossyMultipart },
+  ));
+
+// 表单说明可恢复，字段定义、模型引用和仍由服务导出的示例必须严格比较。
+for (const [name, mutate] of Object.entries({
+  required: (body) => {
+    body.required = false;
+  },
+  schema: (_, media) => {
+    media.schema.required = [];
+  },
+  reference: (_, media) => {
+    media.schema.properties.books.items.$ref = "#/components/schemas/Other";
+  },
+  encoding: (_, media) => {
+    media.encoding.books.contentType = "text/plain";
+  },
+  example: (_, media, original) => {
+    media.examples = structuredClone(original);
+    media.examples.nas.value.books[0].path = "volume/changed";
+  },
+})) {
+  test(`multipart readback rejects changed ${name} before writing a description`, async () =>
+    fixture(
+      async (options, state) => {
+        await assert.rejects(() => sync(multipartOptions(options)));
+        assert.equal(state.imports, 1);
+        assert.deepEqual(state.descriptionUpdates, []);
+      },
+      {
+        multipart: true,
+        after(spec) {
+          const body = spec.paths["/upload"].post.requestBody;
+          const media = body.content["multipart/form-data"];
+          const original = media.examples;
+          lossyMultipart(spec);
+          mutate(body, media, original);
+        },
+      },
+    ));
+}
+
+// 确保回读校验可以识别接口说明中丢失的示例值。
+test("multipart fails when repaired example is corrupted during write", async () =>
+  fixture(
+    async (options, state) => {
+      await assert.rejects(() => sync(multipartOptions(options)));
+      assert.equal(state.imports, 1);
+      assert.equal(state.descriptionUpdates.length, 1);
+    },
+    {
+      multipart: true,
+      after: lossyMultipart,
+      afterDescription(op) {
+        op.description = op.description.replace("volume/first", "volume/wrong");
+      },
+    },
+  ));
+
+// 旧版本的临时脚本把具名示例拆成独立代码块，无边界标记。迁移时保留两端人工内容。
+test("multipart migrates both legacy examples once and keeps the trailing note", async () =>
+  fixture(
+    async (options, state) => {
+      const input = multipartOptions(options);
+      const operation = structuredClone(input.spec.paths["/upload"].post);
+      const body = operation.requestBody;
+      const media = body.content["multipart/form-data"];
+      const parts = [
+        operation.description,
+        "### 上传约定",
+        body.description,
+        media.schema.description,
+        "### 请求示例",
+        "下面按表单字段展示各次请求的内容。",
+      ];
+      for (const [name, ex] of Object.entries(media.examples)) {
+        parts.push(
+          "**" + name + "**" + (ex.summary ? "　" + ex.summary : ""),
+          "```json\n" + JSON.stringify(ex.value, null, 2) + "\n```",
+        );
+      }
+      parts.push("人工附注");
+      operation.description = parts.join("\n\n");
+      state.spec.paths["/upload"] = { post: operation };
+      lossyMultipart(state.spec);
+      assert.equal((await sync(input)).status, "verified");
+      const prose = state.spec.paths["/upload"].post.description;
+      assert.ok(!prose.includes("下面按表单字段展示各次请求的内容。"));
+      for (const text of [
+        "人工附注",
+        "原接口说明",
+        "volume/first",
+        "cover.png",
+      ]) {
+        assert.equal(prose.split(text).length - 1, 1, text);
+      }
+    },
+    { multipart: true, after: lossyMultipart },
+  ));
+
+// 重同步在读回阶段发现模型引用错误时，已发布的示例仍要可读。
+test("multipart retains the last published examples when resync reports a changed ref", async () => {
+  let breakReference = false;
+  await fixture(
+    async (options, state) => {
+      const input = multipartOptions(options);
+      assert.equal((await sync(input)).status, "verified");
+      const previous = state.spec.paths["/upload"].post.description;
+      breakReference = true;
+      await assert.rejects(() => sync(input), /回读验证失败/);
+      assert.equal(state.spec.paths["/upload"].post.description, previous);
+      assert.ok(previous.includes("volume/first"));
+      assert.equal(state.descriptionUpdates.length, 1);
+    },
+    {
+      multipart: true,
+      after(spec) {
+        lossyMultipart(spec);
+        if (breakReference)
+          spec.paths["/upload"].post.requestBody.content[
+            "multipart/form-data"
+          ].schema.properties.books.items.$ref = "#/components/schemas/Other";
+      },
+    },
+  );
+});
+
+// 完整导出时允许用户显式更新未受管的接口文案。
+test("multipart complete export replaces ordinary endpoint prose from the new input", async () =>
+  fixture(
+    async (options, state) => {
+      const input = multipartOptions(options);
+      assert.equal((await sync(input)).status, "verified");
+      input.spec.paths["/upload"].post.description = "更新后的文案";
+      assert.equal((await sync(input)).status, "verified");
+      assert.equal(
+        state.spec.paths["/upload"].post.description,
+        "更新后的文案",
+      );
+      assert.equal(state.descriptionUpdates.length, 0);
+    },
+    { multipart: true },
+  ));
+
+test("multipart validates endpoint identity before updating the prose", async () =>
+  fixture(
+    async (options, state) => {
+      await assert.rejects(() => sync(multipartOptions(options)), /身份/);
+      assert.equal(state.descriptionUpdates.length, 0);
+    },
+    { multipart: true, nativeId: 457, after: lossyMultipart },
+  ));
+
+// 一个示例仍能正确导出时，原生参数、仍存在的示例与回读中的字段说明均保留。
+test("multipart restores a single missing named example", async () =>
+  fixture(
+    async (options, state) => {
+      const input = multipartOptions(options);
+      assert.equal((await sync(input)).status, "verified");
+      const op = state.spec.paths["/upload"].post;
+      const media = op.requestBody.content["multipart/form-data"];
+      assert.deepEqual(
+        media.examples.nas,
+        input.spec.paths["/upload"].post.requestBody.content[
+          "multipart/form-data"
+        ].examples.nas,
+      );
+      assert.equal(media.examples.local, undefined);
+      assert.ok(op.description.includes("cover.png"));
+    },
+    {
+      multipart: true,
+      after(spec) {
+        const op = spec.paths["/upload"].post;
+        op["x-run-in-apifox"] =
+          "http://example/web/project/123/apis/api-456-run";
+        delete op.requestBody.content["multipart/form-data"].examples.local;
       },
     },
   ));

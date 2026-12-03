@@ -115,6 +115,7 @@ async function endpointRequest(
     timeoutMs = DEFAULT_TIMEOUT_MS,
   },
   method,
+  body,
 ) {
   if (!/^\d+$/.test(projectId) || !/^\d+$/.test(endpointId))
     throw new Error("projectId 和 endpointId 必须是纯数字");
@@ -124,6 +125,7 @@ async function endpointRequest(
       new URL(`/api/v1/projects/${projectId}/http-apis/${endpointId}`, baseUrl),
       {
         method,
+        body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "manual",
         headers: { ...authHeaders(token), "X-Project-Id": String(projectId) },
         timeoutMs,
@@ -154,6 +156,10 @@ async function endpointRequest(
 
 export function getProjectEndpoint(options) {
   return endpointRequest(options, "GET");
+}
+
+export function updateProjectEndpoint(options, patch) {
+  return endpointRequest(options, "PUT", patch);
 }
 
 export function deleteProjectEndpointById(options) {
