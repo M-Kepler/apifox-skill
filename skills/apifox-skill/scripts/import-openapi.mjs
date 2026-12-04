@@ -59,6 +59,7 @@ Options:
 导入路径 /v1/projects/{id}/import-openapi，导出路径沿用 /api/v1/.../export-openapi。
 不跟随导入重定向，不重试写请求，不删除未包含资源。统计和回读均通过才报告 verified。
 私有部署遗漏 multipart 说明或具名示例时，按接口 ID 补写并验证，报告 multipart[].omitted。
+已确认的多 Content-Type 合并差异按原生 additionalContent 修复，报告 multiContent；未知差异停止。
 部分失败或回读差异会返回非零退出码；保留证据，检查后再处理，不自动回滚他人编辑。`);
 }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { SKILL_ROOT, envValue } from "./config.mjs";
 import { exportProjectOpenAPI, importProjectOpenAPI } from "./apifox.mjs";
+import { planMultiContent, repairMultiContent } from "./multicontent.mjs";
 
 import {
   preserveMultipartProse,
@@ -390,7 +391,7 @@ function alignNullable(schema, exported) {
 }
 
 // 先校验整个项目，再定点补写，避免请求结构或其它资源已发生变化时继续修改。
-async function verifyMultipartImport(
+async function verifyEndpointImport(
   before,
   after,
   spec,
@@ -400,10 +401,19 @@ async function verifyMultipartImport(
 ) {
   const projected = structuredClone(spec);
   const plans = [];
+  const mediaPlans = [];
   for (const [url, item] of Object.entries(projected.paths)) {
     for (const [method, operation] of Object.entries(item)) {
       if (!METHODS.has(method)) continue;
       const actual = after.paths?.[url]?.[method];
+      const mediaPlan = planMultiContent(
+        operation,
+        actual,
+        connection.projectId,
+        method,
+        url,
+      );
+      if (mediaPlan) mediaPlans.push(mediaPlan);
       const plan = planMultipart(
         operation,
         actual,
@@ -425,11 +435,16 @@ async function verifyMultipartImport(
       plans.push(plan);
     }
   }
-  if (!plans.length) {
+  if (!plans.length && !mediaPlans.length) {
     verifyReadback(before, after, projected, true);
-    return [];
+    return { multipart: [], multiContent: [] };
   }
   const initial = structuredClone(after);
+  // 只在已确认的合并位置放回完整媒体列表，其余项目内容仍先通过严格校验。
+  for (const plan of mediaPlans)
+    for (const response of plan.responses)
+      initial.paths[plan.url][plan.method].responses[response.code].content =
+        structuredClone(response.content);
   for (const plan of plans) {
     const operation = initial.paths[plan.url][plan.method];
     for (const name of plan.placeholders)
@@ -437,6 +452,17 @@ async function verifyMultipartImport(
         .properties[name].example;
   }
   verifyReadback(before, initial, projected, true);
+  if (mediaPlans.length) {
+    save("multicontent-plan.json", mediaPlans);
+    if (!equal(after, await read())) throw new Error("多媒体修复前项目已变更");
+    for (const plan of mediaPlans)
+      await repairMultiContent(
+        connection,
+        plan,
+        after.paths[plan.url][plan.method],
+        save,
+      );
+  }
   save("multipart-plan.json", plans);
   for (const plan of plans) {
     const actual = after.paths[plan.url][plan.method];
@@ -446,7 +472,21 @@ async function verifyMultipartImport(
   const final = await read();
   save("after.json", final);
   verifyReadback(before, final, projected, true);
-  return plans.map(({ method, url, omitted }) => ({ method, url, omitted }));
+  return {
+    multipart: plans.map(({ method, url, omitted }) => ({
+      method,
+      url,
+      omitted,
+    })),
+    multiContent: mediaPlans.map(({ method, url, responses }) => ({
+      method,
+      url,
+      responses: responses.map(({ code, content }) => ({
+        code,
+        mediaTypes: Object.keys(content),
+      })),
+    })),
+  };
 }
 
 /** 每次调用生成独立目录，失败时不清理，便于检查实际写入状态。 */
@@ -548,9 +588,9 @@ export async function syncProjectOpenAPI({
       Object.entries(expected).some(([key, value]) => counters[key] !== value)
     )
       throw new Error("导入统计与计划不符，需检查模型匹配和覆盖范围");
-    let multipart = [];
+    let repairs = { multipart: [], multiContent: [] };
     if (includeEndpoints)
-      multipart = await verifyMultipartImport(
+      repairs = await verifyEndpointImport(
         before,
         after,
         spec,
@@ -565,7 +605,10 @@ export async function syncProjectOpenAPI({
       projectId,
       plan,
       counters,
-      ...(multipart.length ? { multipart } : {}),
+      ...(repairs.multipart.length ? { multipart: repairs.multipart } : {}),
+      ...(repairs.multiContent.length
+        ? { multiContent: repairs.multiContent }
+        : {}),
     };
     save("report.json", report);
     return report;
