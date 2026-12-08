@@ -1,10 +1,10 @@
 {
   "name": "apifox-skill",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Apifox API Docs skill for AI terminals - fetch, cache, and generate code from Apifox OpenAPI specs",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zhili-wang/apifox-skill.git"
+    "url": "https://github.com/M-Kepler/apifox-skill.git"
   },
   "license": "MIT",
   "files": [
