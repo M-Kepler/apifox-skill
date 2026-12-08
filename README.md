@@ -16,7 +16,7 @@
 ### 方式一：`npx skills add`（推荐）
 
 ```bash
-npx skills add zhili-wang/apifox-skill
+npx skills add M-Kepler/apifox-skill
 ```
 
 安装完成后重启 AI 终端，即可使用 `/apifox-skill` 命令。
@@ -28,7 +28,7 @@ npx skills add zhili-wang/apifox-skill
 **Claude Code：**
 
 ```bash
-git clone --depth 1 https://github.com/zhili-wang/apifox-skill.git /tmp/apifox-skill && \
+git clone --depth 1 https://github.com/M-Kepler/apifox-skill.git /tmp/apifox-skill && \
   cp -R /tmp/apifox-skill/skills/apifox-skill ~/.claude/skills/apifox-skill && \
   rm -rf /tmp/apifox-skill
 ```
@@ -36,7 +36,7 @@ git clone --depth 1 https://github.com/zhili-wang/apifox-skill.git /tmp/apifox-s
 **Codex CLI：**
 
 ```bash
-git clone --depth 1 https://github.com/zhili-wang/apifox-skill.git /tmp/apifox-skill && \
+git clone --depth 1 https://github.com/M-Kepler/apifox-skill.git /tmp/apifox-skill && \
   cp -R /tmp/apifox-skill/skills/apifox-skill ~/.codex/skills/apifox-skill && \
   rm -rf /tmp/apifox-skill
 ```
@@ -152,4 +152,4 @@ apifox-skill/
 
 - **Author**: wangzl
 - **License**: [MIT](./LICENSE)
-- **Repository**: https://github.com/zhili-wang/apifox-skill
+- **Repository**: https://github.com/M-Kepler/apifox-skill
