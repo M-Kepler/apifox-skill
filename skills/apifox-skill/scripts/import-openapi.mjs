@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { readConfig } from "./lib/config.mjs";
 import { syncProjectOpenAPI } from "./lib/import.mjs";
+import { showPreview } from "./lib/preview.mjs";
 
 function parseArgs(argv) {
   const args = { schemaNames: [] };
@@ -11,11 +12,19 @@ function parseArgs(argv) {
     "--input": "input",
     "--work-dir": "workDir",
     "--schema": "schemaNames",
+    "--preview-id": "previewId",
   };
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].split(/=(.*)/s, 2);
     if (
-      ["-h", "--help", "--allow-write", "--include-endpoints"].includes(flag)
+      [
+        "-h",
+        "--help",
+        "--open",
+        "--png",
+        "--allow-write",
+        "--include-endpoints",
+      ].includes(flag)
     ) {
       if (inline !== undefined) throw new Error(`${flag} 不接受值`);
       args[
@@ -24,6 +33,8 @@ function parseArgs(argv) {
           "--help": "help",
           "--allow-write": "allowWrite",
           "--include-endpoints": "includeEndpoints",
+          "--open": "open",
+          "--png": "png",
         }[flag]
       ] = true;
       continue;
@@ -43,17 +54,23 @@ function help() {
 
 Usage:
   node scripts/import-openapi.mjs --project-id=123 --input=models.openapi.json
-  node scripts/import-openapi.mjs --project-id=123 --input=models.openapi.json --allow-write
+  node scripts/import-openapi.mjs --project-id=123 --input=models.openapi.json --allow-write --preview-id=PREVIEW_ID
 
 Options:
-  --project-id                项目 ID，默认使用 APIFOX_PROJECT_ID
+  --project-id=<id>           项目 ID，默认使用 APIFOX_PROJECT_ID
   --input=<file>              本地 OpenAPI 3 JSON；保留线上模型名称、title 和目录
   --schema=<name>             只选指定模型，可重复；自动包含引用依赖，默认所有模型
   --include-endpoints         同时覆盖输入中 Method + Path 匹配的接口；默认只同步模型
   --allow-write               用户已授权本次远端写入后使用；省略时只导出备份与预览
   --work-dir=<dir>            证据目录的父目录；每次运行生成独立子目录
-  -h, --help                 显示帮助
+  --open                      仅预览时打开本地 preview.html
+  --png                       仅预览时生成首屏 preview.png，无需传入文件名
+  --preview-id=<previewId>    确认后随 --allow-write 传入，目标、选定输入或基线变化时停止
+  -h, --help                  显示帮助
 
+预览返回 previewFile 和 previewId。确认后用该 previewId 替换示例中的 PREVIEW_ID。
+单独传 --allow-write 不校验上次预览。写入时不能传 --open 或 --png。
+打开或截图可通过进程环境变量 PREVIEW_BROWSER 指定浏览器绝对路径。截图失败保留 HTML 并返回 previewImageError。
 连接配置先读取 APIFOX_API_KEY、APIFOX_PROJECT_ID、APIFOX_API_BASE_URL 环境变量，缺失时读取技能目录的 .env；不接受命令行 token。
 目录优先级：--work-dir > APIFOX_WORK_DIR > AI_WORKDIR/skill/apifox-skill > 技能根目录/.output。
 导入路径 /v1/projects/{id}/import-openapi，导出路径沿用 /api/v1/.../export-openapi。
@@ -70,6 +87,8 @@ async function main() {
     return;
   }
   if (!args.input) throw new Error("必须提供 --input");
+  if (args.allowWrite && (args.open || args.png))
+    throw new Error("预览参数 --open / --png 不能和 --allow-write 一起使用");
   const config = readConfig({ projectId: args.projectId });
   let spec;
   try {
@@ -84,6 +103,7 @@ async function main() {
     token: config.token,
     baseUrl: config.baseUrl,
   });
+  await showPreview(result, args);
   console.log(JSON.stringify(result, null, 2));
 }
 

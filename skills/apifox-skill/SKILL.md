@@ -12,14 +12,26 @@ argument-hint: "[--project-id=123]"
 
 读取文档、调用业务接口、修改 Apifox 项目定义是三类操作。新建或更新模型和接口定义使用 `scripts/import-openapi.mjs`，删除接口定义使用 `scripts/delete-endpoint.mjs`，调用业务接口使用 `scripts/run-request.mjs`。
 
-普通使用先执行目标脚本 `-h`，参数和默认值以帮助输出为准。检查环境变量使用 `read-config.mjs`。普通使用不读取 `scripts/` 源码；仅在修改脚本或诊断脚本故障时读取。通过 `node` 调用脚本。
+普通使用先执行目标脚本 `-h`，参数和默认值以帮助输出为准。检查环境变量使用 `read-config.mjs`。普通使用不读取 `scripts/` 源码；仅在修改脚本或诊断脚本故障时读取。通过 `node` 调用脚本。若 `CLAUDE_SKILL_DIR` 未设置，执行下文命令时将 `${CLAUDE_SKILL_DIR}` 替换为本文件所在目录的绝对路径。
 
-执行 Apifox 写操作前，先完成目标身份核对和预览，再用表格列出目标、当前内容、拟改内容及影响范围，等待用户对这份具体计划明确确认。模型或接口导入、接口删除，以及调用业务接口的 `POST`、`PUT`、`PATCH`、`DELETE` 均适用；若计划变化，更新表格并重新等待确认。用户最初提出写入需求不等于确认预览后的具体计划。只读查询和预览不启用写入，也无需等待确认。不要在表格中展示令牌、敏感请求体或请求头变量值。
+用户只想对比两份本地完整快照时，直接执行 `node "${CLAUDE_SKILL_DIR}/scripts/preview-changes.mjs" before.json after.json -o diff.html`，从标准输出中取 HTML 路径并交付链接。跳过项目配置检查和远端调用。要生成图片可加 `--png diff.png`。截图失败时命令返回非零退出码，仍可交付已生成的 HTML。
+
+## 写入前的 Diff 与确认
+
+只读查询和预览无需确认。模型或接口导入、接口删除及业务接口的 `POST`、`PUT`、`PATCH`、`DELETE` 都要先核对目标，预览具体计划，再等待用户明确确认。用户最初提出修改、打开或关闭视图、脚本退出、等待超时都不能视为确认。
+
+1. **预览定义变更**。运行导入或删除脚本，不加 `--allow-write`。桌面环境用 `--open` 打开持久离线双栏 Diff，远程或无浏览器时省略。默认不截图，用户要求图片时才加 `--png`。脚本已按实际选择的模型、引用依赖和启用的接口合成预览，不要拿整份线上项目直接对比局部导入文件。
+2. **先展示计划**。检查 `status=preview`，在聊天中给出 `previewFile` 的可再次打开的绝对路径链接，结合 `plan` 用简表列出目标、改动前后和影响范围。区分直接覆盖与引用影响。保留这条消息和 HTML，不依赖临时弹窗。有 `previewImage` 时它只是首屏。浏览器打不开仍交付链接，用户无法访问时在聊天中补充脱敏 Diff。未生成完整预览或无内容差异时说明情况，停止写入流程。
+3. **交互式确认**。展示计划后，调用当前 Agent 提供的交互式提问工具，不能只在聊天里列出选项。问题写明目标和操作，例如“是否按本次预览更新项目 123456 的 Book 模型？”提供“暂不执行”和“确认执行”两个选项，默认不执行。仅当环境没有可用的交互式提问工具时，才在聊天中明确询问并等待回复。
+4. **按答复处理**。等待用户明确确认本次计划后才执行。工具返回“提问已发送”不代表用户已确认。选择暂不执行、取消、未答复、答复含糊或工具调用失败时，保留预览，不写入。用户要求调整，或目标、输入、远端快照发生变化时，更新预览和计划并再次提问。
+5. **执行定义变更**。确认后沿用相同目标、输入及范围，去掉 `--open`、`--png`，传入 `--allow-write` 和本次返回的 `--preview-id=<previewId>`。标识仅用于核对版本，不能代替确认。标识不匹配时重新预览并确认，不得去掉标识强行重试。
+
+业务接口写请求先展示具体请求计划表，标明项目、环境、方法、路径、数据和副作用，再按第 3、4 步提问并处理答复，确认后才传 `--allow-write`。业务请求没有项目定义快照，不能把预测的业务结果伪装成 Diff。所有展示材料都须检查脱敏，不展示令牌、敏感请求体或请求头变量值。
 
 表格按实际预览结果填写，逐项对比字段或媒体类型；以下内容仅示范格式，不能当成真实接口变更：
 
-| 对象 | 当前内容 | 准备改为 | 影响范围 |
-| :--- | :--- | :--- | :--- |
+| 对象                            | 当前内容         | 准备改为                                                | 影响范围              |
+| :------------------------------ | :--------------- | :------------------------------------------------------ | :-------------------- |
 | `GET /files/{id}` 的 `200` 响应 | 只有 `image/png` | 保留 `image/png`，新增 `image/jpeg`，两者均为二进制响应 | 仅该接口的 `200` 响应 |
 
 ## 概览
@@ -33,13 +45,14 @@ argument-hint: "[--project-id=123]"
 - `scripts/read-project.mjs`：读取缓存的接口文档
 - `scripts/refresh-project.mjs`：强制刷新缓存
 - `scripts/run-request.mjs`：使用 Apifox 环境调用文档中的接口并输出响应
+- `scripts/preview-changes.mjs`：纯本地比较两份完整 JSON 快照，生成离线 HTML，不访问远端
 - `scripts/import-openapi.mjs`：预览或导入模型及可选接口，自动备份、检查统计并回读验证
 - `scripts/delete-endpoint.mjs`：按 ID 定点删除接口，默认预览，核对身份并验证只删除目标
 - `scripts/resolve-doc-link.mjs`：按项目、HTTP 方法和路径查找发布目录中的实际链接，核验目标页面
 
 ## 斜杠命令 `/apifox-skill`
 
-用户只需输入 `/apifox-skill`，AI 自动完成后续流程。
+用户输入 `/apifox-skill` 后，AI 按目标选择操作。下列配置检查适用于使用默认项目的远端操作。
 
 ### 1. 检查配置
 
@@ -144,11 +157,11 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 1. 执行 `node "${CLAUDE_SKILL_DIR}/scripts/import-openapi.mjs" -h`，从帮助了解输入、模型选择、输出目录和写入选项。
 2. 通过 `fetch-project` 的刷新选项实时读取当前线上模型和接口引用。准备最小 OpenAPI 3 JSON：使用线上已有模型的完整定义，只修改授权字段，保持 schema key、title 和目录名称；新建公共枚举放在 `components.schemas`。
 3. 字段以 `$ref` 引用公共模型。数组引用放在 `items` 内。需要保留字段说明或额外校验时用 `allOf`；例如共享格式枚举可以包含未指定值，但入库规则用 `not` 排除它。所有引用依赖须包含在输入文件中。
-4. 运行内置导入命令预览。默认仅同步模型，即使输入包含 `paths` 也不导入接口；选择模型时会自动包含依赖。检查计划中的新增、更新模型和间接受影响接口是否符合用户范围。
-5. 将预览得到的具体改动和影响范围列成表格，用户确认后使用同一输入启用写入。只有确实需要修改接口自身定义时才启用接口导入；既有接口已引用模型时，更新模型即可自动生效。
+4. 运行内置导入命令预览。默认仅同步模型，即使输入包含 `paths` 也不导入接口。选择模型时会自动包含依赖。`plan.schemas.updated` 按模型名匹配，可能包含内容未变的模型。`plan.affectedEndpoints` 列出已有引用，`plan.endpoints` 列出直接导入的接口。结合 HTML 核对实际差异与影响范围。
+5. 按“写入前的 Diff 与确认”交付链接和摘要表，确认后带上同一预览标识执行。只有确实需要修改接口自身定义时才启用接口导入；既有接口已引用模型时，更新模型即可自动生效。
 6. 检查结果：仅 `status=verified` 表示导入统计及回读均通过。报告新增/更新模型、直接写入接口、经引用生效的接口，以及证据目录；“读取通过 skill、另写临时请求完成写入”必须据实说明，不能称全程由内置命令完成。
 
-内置流程固定为：导出备份 → 保存输入和计划 → 写前重新读取检查并发变化 → 单次导入 → 检查统计 → 导出回读 → 比较目标内容与非目标字段。写入失败、重定向、HTML 响应、失败统计或回读不一致均返回非零退出码；尽力保存失败响应与远端实际状态，不自动重试或回滚。
+预览与写入各自导出备份并保存输入和计划。预览生成 HTML 后返回。确认后再次运行，核对预览标识并重新读取项目检查并发变化，再单次导入、检查统计并回读验证目标内容与非目标字段。写入失败、重定向、HTML 响应、失败统计或回读不一致均返回非零退出码。脚本尽力保存失败响应与远端实际状态，不自动重试或回滚。
 
 模型按覆盖匹配方式导入，未包含资源不删除。官方未明确模型匹配按 key 还是 title，不能只看 HTTP 200；须验证新增/更新数量、模型集合和引用是否符合预期。接口按 Method + Path 匹配。
 
@@ -178,7 +191,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 
 1. 执行 `node "${CLAUDE_SKILL_DIR}/scripts/delete-endpoint.mjs" -h`，按帮助准备项目 ID、接口 ID 和预期 Method + Path。核对当前接口身份，不能只凭接口名称猜 ID。
 2. 默认运行预览：保存完整接口详情和项目 OpenAPI，核对目标项目、接口、方法、路径及所在目录。目标不存在或身份不符时停止。
-3. 将预览得到的目标身份和删除影响列成表格，用户确认后启用写入。内置流程重新读取完整详情和项目，发现并发变化即停止；仅发送一次 DELETE，不使用导入的 `deleteUnmatchedResources` 删除单个接口。
+3. 按“写入前的 Diff 与确认”交付链接和删除影响表，确认后携带同一预览标识执行。内置流程重新读取完整详情和项目，发现并发变化即停止；仅发送一次 DELETE，不使用导入的 `deleteUnmatchedResources` 删除单个接口。
 4. 只有 `status=verified` 才报告完成：回读确认准确的 Method + Path 消失，其它接口、模型、项目字段保持不变。报告删除的 ID、方法、路径和证据目录。
 
 备份含完整接口详情，OpenAPI 本身不能恢复全部 Apifox 私有字段。Windows 上写备份前收紧证据目录 ACL，仅保留当前用户；权限设置失败则停止。写入请求失败、重定向、非 JSON、身份变化或回读差异均停止并保留证据；远端可能已经删除，必须先检查回读状态，不自动重发或恢复。写前复核不能消除检查与删除之间的并发窗口，替换接口也不构成原子事务。
@@ -207,9 +220,9 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 
 ## 前置条件
 
-- Node.js >= 18
-- Apifox API 访问令牌（Apifox 头像 → 账号设置 → API 访问令牌 → 新建）
-- 至少一个 Apifox 项目 ID（Apifox 项目 → 项目设置 → 基本设置，纯数字）
+- Node.js >= 18，本地快照对比无需 Apifox 配置。
+- 使用 `--open` 或 `--png` 时需要本机浏览器，可用进程环境变量 `PREVIEW_BROWSER` 指定浏览器程序的绝对路径。
+- 远端操作需要 Apifox API 访问令牌（Apifox 头像 → 账号设置 → API 访问令牌 → 新建）和项目 ID（Apifox 项目 → 项目设置 → 基本设置，纯数字）。
 
 ## 文件结构
 
@@ -219,13 +232,14 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 ~/.claude/skills/apifox-skill/
 ├── SKILL.md                # 本文件
 ├── .env.example            # 环境变量示例
-├── .gitignore              # 忽略 .env / data/cache
+├── .gitignore              # 忽略 .env、.output 和 data/cache
 └── scripts/
     ├── read-config.mjs     # 检查环境变量
     ├── fetch-project.mjs   # 拉取项目接口文档并缓存
     ├── read-project.mjs    # 读取缓存的接口文档
     ├── refresh-project.mjs # 刷新缓存
     ├── run-request.mjs     # 按环境调用接口
+    ├── preview-changes.mjs # 完整 JSON 快照离线对比
     ├── import-openapi.mjs  # 预览、导入、备份与回读验证
     ├── delete-endpoint.mjs # 按 ID 删除、身份核对与回读验证
     ├── resolve-doc-link.mjs # 查找并核验发布页链接
@@ -233,11 +247,16 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
     │   ├── config.mjs      # 环境变量读取与校验
     │   ├── apifox.mjs      # Apifox Open API 客户端
     │   ├── import.mjs      # 导入及目标内容验证
+    │   ├── diff/           # 通用 JSON 比较、模板、渲染与本地查看
+    │   ├── openapi-diff.mjs # 按变更范围合成、分组、识别引用
+    │   ├── openapi-refs.mjs # 共用引用规则
+    │   ├── preview.mjs     # 保存预览及核对确认版本
     │   ├── delete.mjs      # 定点删除及变更范围验证
     │   ├── docs-link.mjs   # 发布站点发现、目录取链及页面身份核验
     │   └── cache.mjs       # 本地缓存管理
     └── test/
         ├── import.test.mjs # 导入离线回归
+        ├── diff.test.mjs   # 离线 Diff 与脱敏回归
         ├── delete.test.mjs # 删除离线回归
         ├── docs-link.test.mjs # 多项目链接及失败分支回归
         └── e2e.mjs         # 端到端测试
@@ -245,9 +264,11 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 
 ## 完成检查
 
-- [ ] `read-config.mjs` 返回 `status=ready`，目标项目读取成功
+- [ ] 使用默认项目时，`read-config.mjs` 返回 `status=ready`，目标项目读取成功
 - [ ] 用自然语言请求时，AI 自动调用 `fetch-project` / `read-project`
 - [ ] AI 能基于接口文档生成代码
+- [ ] 写入前已展示计划并调用交互式提问工具，只有工具不可用时才改用聊天提问。已取得用户对本次计划的明确确认
+- [ ] 写入项目定义前已交付持久 Diff 链接和简表，执行时带上同一 `previewId`
 - [ ] 模型或接口写入通过内置导入命令执行，检查 verified 结果及间接引用范围
 - [ ] 接口定义删除通过内置删除命令执行，核对目标身份、verified 结果及非目标不变证据
 

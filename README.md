@@ -4,10 +4,11 @@
 
 ## 设计要点
 
-- **环境变量配置**：从当前进程读取 API 密钥、Apifox Open API 基址和电子书项目 ID
+- **连接配置**：从进程环境读取 API 密钥、Apifox Open API 基址和默认项目 ID，缺失的值从技能目录的 `.env` 补充
 - **任意终端**：通过 `npx skills add` 安装后，在 AI 终端的进程环境中设置相同变量
 - **斜杠命令驱动**：用户输入 `/apifox-skill`，AI 自动检查配置、拉取、读取
 - **本地缓存**：接口文档拉取后缓存在 `data/cache/`，避免重复请求
+- **差异预览**：导入模型、接口或删除接口前，Agent 读取远端定义，生成可离线查看的双栏 HTML，展示影响并询问是否执行。比较两份本地 JSON 快照无需连接 Apifox。[预览与确认流程](skills/apifox-skill/README.md#离线-diff)
 - **接口调用**：使用指定 Apifox 环境调用文档中的接口，返回状态码和响应；默认只允许只读方法
 - **安全**：密钥不写入仓库文件，缓存已加入 `.gitignore`
 
@@ -45,7 +46,7 @@ git clone --depth 1 https://github.com/M-Kepler/apifox-skill.git /tmp/apifox-ski
 
 ## 配置教程
 
-第一次使用需要在 AI 终端的进程环境中设置 Apifox 访问令牌和项目 ID。安装 skill 并重启 AI 终端后，输入：
+首次连接远端项目时，准备 Apifox 访问令牌和项目 ID。安装 skill 并重启 AI 终端后，输入：
 
 ```
 /apifox-skill
@@ -74,7 +75,7 @@ afxp_xxxxxxxxxxxxxxxxxxxx
 
 ### 3. 设置环境变量
 
-在运行 AI 终端的进程环境中设置 `APIFOX_API_KEY`、`APIFOX_EBOOK_PROJECT_ID`；私有化部署再设置 `APIFOX_API_BASE_URL`。变量名和占位示例见 [`.env.example`](skills/apifox-skill/.env.example)。脚本不自动加载 `.env` 文件，需由启动器将变量传入进程。可先运行 `node skills/apifox-skill/scripts/read-config.mjs -h`，再运行该脚本确认 `status=ready`；检查结果不显示密钥。
+设置 `APIFOX_API_KEY` 和默认项目 `APIFOX_PROJECT_ID`，私有化部署再设置 `APIFOX_API_BASE_URL`。变量名和占位示例见 [`.env.example`](skills/apifox-skill/.env.example)。在仓库根目录运行 `node skills/apifox-skill/scripts/read-config.mjs` 可检查默认配置。导入和删除命令也可直接传入 `--project-id` 指定项目。
 
 ## 快速开始
 
@@ -95,7 +96,7 @@ AI 会自动拉取、读取接口文档，然后生成代码。
 例如让 AI「用 Jason.Huang 开发环境调用 345162 项目的查询阅读器字体列表接口」，或直接运行：
 
 ```bash
-node scripts/run-request.mjs --project-id=345162 --environment="Jason.Huang 开发环境" --method=GET --path=/ugreen/v1/ebook/fonts
+node skills/apifox-skill/scripts/run-request.mjs --project-id=345162 --environment="Jason.Huang 开发环境" --method=GET --path=/ugreen/v1/ebook/fonts
 ```
 
 命令每次实时读取 OpenAPI 和环境配置，仅允许调用文档中定义的方法和路径。`GET`、`HEAD` 可直接调用；`POST`、`PUT`、`PATCH`、`DELETE` 还需显式传入 `--allow-write`。路径参数可用 `--path-param=book_id=123`，查询参数可重复使用 `--query=name=value`，JSON 请求体从 `--body-file=body.json` 读取。非文本响应不会在终端输出字节内容。
@@ -113,7 +114,7 @@ node scripts/run-request.mjs --project-id=345162 --environment="Jason.Huang 开�
 
 ## 凭据安全
 
-- `APIFOX_API_KEY` 从进程环境读取，请勿把真实密钥写入仓库
+- `APIFOX_API_KEY` 优先从进程环境读取，缺失时读取技能目录的 `.env`。请勿提交密钥、项目备份或预览文件
 - 拉取的接口文档缓存位于 `data/cache/`，**已加入 `.gitignore`**
 - token 过期或泄漏时，回 Apifox 重新生成，再更新运行环境中的 `APIFOX_API_KEY`
 
@@ -129,18 +130,26 @@ apifox-skill/
     └── apifox-skill/               # 实际 skill 目录
         ├── SKILL.md                # 斜杠命令工作流
         ├── .env.example            # 环境变量占位示例
-        ├── .gitignore              # 忽略旧配置和 data/cache
+        ├── .gitignore              # 忽略 .env、.output 和 data/cache
         └── scripts/
             ├── read-config.mjs     # 读取并校验环境变量
             ├── fetch-project.mjs   # 拉取项目接口文档并缓存
             ├── read-project.mjs    # 读取缓存的接口文档
             ├── refresh-project.mjs # 刷新缓存
             ├── run-request.mjs     # 按环境调用接口
+            ├── preview-changes.mjs # 本地 JSON 快照对比
+            ├── import-openapi.mjs  # 预览或导入模型和接口
+            ├── delete-endpoint.mjs # 预览或删除指定接口
             ├── lib/
+            │   ├── diff/           # 通用 JSON 比较与离线 HTML 渲染
+            │   ├── openapi-diff.mjs # 按模型、接口和引用关系组织变更
+            │   ├── openapi-refs.mjs # 导入与预览共用的引用规则
+            │   ├── preview.mjs     # 保存预览和核对预览标识
             │   ├── config.mjs      # 环境变量读取与校验
             │   ├── apifox.mjs      # Apifox Open API 客户端
             │   └── cache.mjs       # 本地缓存管理
             └── test/
+                ├── diff.test.mjs   # 离线预览测试
                 └── e2e.mjs         # 端到端测试
 ```
 

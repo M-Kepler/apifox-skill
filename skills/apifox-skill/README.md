@@ -9,12 +9,40 @@
 ```bash
 node scripts/import-openapi.mjs -h
 node scripts/delete-endpoint.mjs -h
+node scripts/preview-changes.mjs -h
 node scripts/fetch-project.mjs -h
 node scripts/run-request.mjs -h
 node scripts/resolve-doc-link.mjs -h
 ```
 
-脚本可从任意目录通过绝对路径运行。连接设置先从进程环境变量读取，缺失时读取技能目录的 `.env`：`APIFOX_API_KEY` 与 `APIFOX_PROJECT_ID` 必填，`APIFOX_API_BASE_URL` 可选。可参考 [.env.example](.env.example) 准备 `.env`；`--project-id` 可覆盖默认项目 ID。`CLAUDE_SKILL_DIR` 可指定技能目录。
+示例从技能目录运行，其他目录可用脚本绝对路径。连接配置优先读取进程环境变量，缺失时读取技能目录的 `.env`，参见 [`.env.example`](.env.example)。远端操作需要 `APIFOX_API_KEY`，导入和删除可传入 `--project-id` 或使用默认的 `APIFOX_PROJECT_ID`。`APIFOX_API_BASE_URL` 可选。`CLAUDE_SKILL_DIR` 可指定技能目录。
+
+### 离线 Diff
+
+导入和删除命令默认读取远端定义并生成本地预览，不写远端。返回的 `previewFile` 指向本轮证据目录的 `preview.html`，可反复打开。生成 HTML 只需 Node.js。两个命令的 `--open` 和 `--png` 仅限预览，不能与 `--allow-write` 同用。
+
+| 命令 | 截取首屏 | 截图失败 |
+| --- | --- | --- |
+| `import-openapi.mjs`、`delete-endpoint.mjs` | 加 `--png`，由 `previewImage` 返回 `preview.png` 的路径 | 保留 HTML，仍返回 `status=preview` 和 `previewImageError` |
+| `preview-changes.mjs` | 加 `--png diff.png`，必须提供输出路径 | 保留 HTML，返回非零退出码 |
+
+三个命令均可加 `--open` 打开报告。打开和截图可使用 Chrome、Edge 或 Chromium。若找不到浏览器，在**进程环境**中将 `PREVIEW_BROWSER` 设为浏览器程序的绝对路径，该变量不从 `.env` 读取。
+
+页面按变更分组，支持 YAML / JSON 对照、字段定位、仅看变更和展开本地组件的引用接口。对象忽略键顺序，数组按下标比较。右栏是预计写入内容，实际结果以回读为准。预览只展示变更分组和引用位置，会遮蔽已知凭据和敏感示例；自定义业务数据仍需自行核对，完整备份和预览均只应保存在受控目录。
+
+已有两份**完整** OpenAPI 3 JSON 快照时可以独立比较，无需项目配置。普通 JSON 也可使用。默认将报告写入当前目录的 `api-diff.html`，可用 `-o` 或 `--out` 指定其他 HTML 文件。同名报告会被覆盖。不要把只包含待导入资源的文件当成完整的新项目，否则省略的资源会显示为删除。
+
+```bash
+node scripts/preview-changes.mjs before.json after.json -o diff.html --open
+```
+
+### 写入确认
+
+仅查看本地快照无需确认。准备写入时，Agent 先在聊天中交付 Diff 链接和影响摘要表，再调用当前环境的交互式提问工具，提供“暂不执行”和“确认执行”两个选项。没有可用的交互式提问工具时，在聊天中明确询问并等待回复。关闭预览、取消、未明确答复或提问失败都不会触发写入。业务接口写请求展示请求计划表后沿用同一确认方式。
+
+用户明确确认本次定义变更后，将下文的 `PREVIEW_ID` 替换为预览返回的 `previewId`。脚本重新读取远端，核对服务地址、项目 ID 和项目快照。导入时还核对筛选后的输入与是否导入接口，删除时还核对接口 ID 和完整详情。标识不匹配时停止，须重新预览并确认。
+
+交互式确认由 Agent 发起。直接运行 CLI 时，单独传入 `--allow-write` 也能写入，且不会核对上一次预览。Skill 执行导入或删除必须同时携带 `--preview-id`。
 
 ## 2. 公共模型同步示例
 
@@ -24,10 +52,10 @@ node scripts/resolve-doc-link.mjs -h
 node scripts/import-openapi.mjs --project-id=123456 --input=models.openapi.json
 ```
 
-命令默认只导出备份和预览，不写远端。计划列出将新增/覆盖的模型，以及通过引用受影响的接口。用户已明确授权同步后，执行：
+预览中的 `plan` 列出新增或覆盖的模型、直接导入的接口，以及现有项目中引用这些模型的接口。覆盖清单包括同名但内容未变的模型，HTML 只展示实际差异。用户已明确授权同步后，执行：
 
 ```bash
-node scripts/import-openapi.mjs --project-id=123456 --input=models.openapi.json --allow-write
+node scripts/import-openapi.mjs --project-id=123456 --input=models.openapi.json --allow-write --preview-id=PREVIEW_ID
 ```
 
 默认仅同步模型，既有接口引用会自动生效。需要修改接口请求或响应本身时，按帮助显式启用接口导入。普通 JSON Schema 不支持直接作为输入，需包装为 OpenAPI 3 文档；外部引用、security 及非 schema 组件暂不支持接口导入。
@@ -43,14 +71,16 @@ node scripts/delete-endpoint.mjs --project-id=123456 --endpoint-id=789 --expecte
 用户已授权删除该接口后，用同样的目标参数启用写入：
 
 ```bash
-node scripts/delete-endpoint.mjs --project-id=123456 --endpoint-id=789 --expected-method=POST --expected-path=/old --allow-write
+node scripts/delete-endpoint.mjs --project-id=123456 --endpoint-id=789 --expected-method=POST --expected-path=/old --allow-write --preview-id=PREVIEW_ID
 ```
 
 命令保存完整接口详情与项目 OpenAPI，写前再次检查身份、详情及项目变化，DELETE 只调用一次。Windows 上保存前收紧证据目录 ACL，仅保留当前用户；失败则停止。回读必须确认仅目标 operation 消失，同路径的其它方法也须保留。不要用导入时删除未匹配资源的选项代替定点删除。Git Bash 可用 `MSYS_NO_PATHCONV=1` 防止路径参数被改写。
 
 ## 4. 结果与恢复
 
-预览返回 `status=preview`；写入只有在统计和回读校验通过后才返回 `status=verified`。证据保存在独立工作目录中，包括 `before.json`、`input.json`、`plan.json`，以及写入后的结果、回读和报告。删除流程另保存 `endpoint-before.json` 完整接口详情，`plan.json` 记录目标身份。失败时保留错误与尽可能取得的回读证据。
+每次导入或删除命令都创建独立的 `workDir`。父目录依次取 `--work-dir`、`APIFOX_WORK_DIR`、`AI_WORKDIR/skill/apifox-skill`、技能目录下的 `.output`。
+
+两种操作都保存 `before.json` 和 `plan.json`。导入另存筛选后的 `input.json`，删除另存完整接口详情 `endpoint-before.json`。预览返回 `status=preview` 并生成 `preview.html`。写入后，导入校验统计与回读，删除校验仅目标接口消失。通过后返回 `status=verified`，保存回读 `after.json` 和报告 `report.json`。失败时保留错误与尽可能取得的回读证据。
 
 导入仅规范化目标接口的已知 OpenAPI 默认值、自动示例标题和有历史证据的可选公共头；schema 约束、示例业务数据和非目标资源不会因此放宽。详细条件见 [SKILL.md](SKILL.md)。
 
@@ -69,7 +99,7 @@ node --test scripts/test/*.test.mjs
 node scripts/test/e2e.mjs
 ```
 
-测试使用本地 HTTP 服务，覆盖预览、模型和接口导入、引用依赖、部分失败、重定向、并发修改、按 ID 删除的身份和范围检查、默认值规范化与非目标变更，不修改真实项目。
+测试使用本地快照和模拟 HTTP 服务，覆盖离线 Diff、敏感示例脱敏、截图失败、预览标识失效、模型和接口导入、引用依赖、部分失败、重定向、并发修改、按 ID 删除的身份和范围检查、默认值规范化与非目标变更，不修改真实项目。
 
 ## 6. 发布接口文档链接
 

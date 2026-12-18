@@ -227,6 +227,55 @@ test("preview backs up without writing and lists indirectly affected endpoints",
     assert.deepEqual(result.plan.schemas.updated, ["Book"]);
     assert.deepEqual(result.plan.affectedEndpoints, ["GET /books"]);
     assert(existsSync(path.join(result.workDir, "before.json")));
+    assert.equal(result.previewFile, path.join(result.workDir, "preview.html"));
+    const html = readFileSync(result.previewFile, "utf8");
+    assert.match(html, /引用接口 · 1/);
+    assert.match(html, /BookFormat/);
+    assert.doesNotMatch(html, /afs-test-secret|数据模型 \/ Other/);
+    assert.equal(state.exports, 1);
+    assert.match(result.previewId, /^[a-f0-9]{64}$/);
+    assert(!existsSync(path.join(result.workDir, "after.json")));
+  }));
+
+// 确认和执行分属两个进程，第二次导出前发生的改动也不能漏检。
+test("import binds preview to the selected spec and remote baseline", () =>
+  fixture(async (options, state) => {
+    const { previewId } = await sync(options);
+    const write = { ...options, allowWrite: true, previewId };
+    await assert.rejects(
+      sync({ ...write, includeEndpoints: true }),
+      /重新预览/,
+    );
+    const spec = structuredClone(options.spec);
+    spec.components.schemas.Book.description = "changed";
+    await assert.rejects(sync({ ...write, spec }), /重新预览/);
+    state.spec.info.version = "2";
+    await assert.rejects(sync(write), /重新预览/);
+    assert.equal(state.imports, 0);
+    state.spec.info.version = "1";
+    const report = await sync(write);
+    assert.equal(report.status, "verified");
+    assert.equal(state.imports, 1);
+  }));
+
+test("preview only compares selected schemas and enabled endpoints", () =>
+  fixture(async (options, state) => {
+    const spec = structuredClone(options.spec);
+    spec.components.schemas.Skip = { title: "excluded-model" };
+    spec.paths = { "/books": { post: { summary: "explicit-operation" } } };
+    const input = { ...options, spec, schemaNames: ["Book"] };
+    const render = async (includeEndpoints) =>
+      readFileSync(
+        (await sync({ ...input, includeEndpoints })).previewFile,
+        "utf8",
+      );
+    const models = await render(false);
+    assert.match(models, /BookFormat/);
+    assert.doesNotMatch(models, /excluded-model|explicit-operation/);
+    const both = await render(true);
+    assert.match(both, /explicit-operation/);
+    assert.doesNotMatch(both, /excluded-model|GET \/books/);
+    assert.equal(state.imports, 0);
   }));
 
 test("authorized schema-only import preserves endpoints and verifies refs", async () =>
@@ -436,6 +485,11 @@ test("CLI supports help and rejects unknown flags", async () => {
   const help = await cli(["-h"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /--work-dir/);
+  assert.match(help.stdout, /--preview-id/);
+  assert.notEqual(
+    (await cli(["--input=a", "--open", "--allow-write"])).code,
+    0,
+  );
   const bad = await cli(["--surprise"]);
   assert.notEqual(bad.code, 0);
   assert.match(bad.stderr, /未知参数/);
@@ -456,7 +510,43 @@ test("CLI loads explicit environment credentials without a persistent config", a
     );
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).status, "preview");
+    assert(existsSync(JSON.parse(result.stdout).previewFile));
     assert.equal(state.imports, 0);
+  }));
+
+// 没有浏览器时仍须交付预览。命令行参数必须传入写前复核，不能静默忽略旧确认。
+test("CLI retains HTML without a browser and rejects expired preview ids", async () =>
+  fixture(async (options, state) => {
+    const input = path.join(options.workDir, "input.json");
+    writeFileSync(input, JSON.stringify(source));
+    const args = [
+      "--project-id=123",
+      `--input=${input}`,
+      `--work-dir=${options.workDir}`,
+    ];
+    const env = {
+      CLAUDE_SKILL_DIR: options.workDir,
+      APIFOX_API_KEY: options.token,
+      APIFOX_API_BASE_URL: options.baseUrl,
+      PREVIEW_BROWSER: path.join(options.workDir, "missing"),
+    };
+    const preview = await cli([...args, "--open", "--png"], env);
+    assert.equal(preview.code, 0, preview.stderr);
+    const { previewFile, previewId, previewImageError } = JSON.parse(
+      preview.stdout,
+    );
+    assert.match(previewImageError, /HTML/);
+    assert(existsSync(previewFile));
+    const write = [...args, "--allow-write", `--preview-id=${previewId}`];
+    state.spec.info.version = "2";
+    const rejected = await cli(write, env);
+    assert.notEqual(rejected.code, 0);
+    assert.match(rejected.stderr, /重新预览/);
+    assert.equal(state.imports, 0);
+    state.spec.info.version = "1";
+    const ok = await cli(write, env);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.equal(state.imports, 1);
   }));
 
 test("CLI falls back to the skill .env and keeps process variables first", async () =>

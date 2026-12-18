@@ -10,16 +10,8 @@ import {
   deleteProjectEndpointById,
 } from "./apifox.mjs";
 
-const METHODS = new Set([
-  "get",
-  "post",
-  "put",
-  "patch",
-  "delete",
-  "options",
-  "head",
-  "trace",
-]);
+import { METHODS } from "./openapi-refs.mjs";
+import { checkPreview, savePreview } from "./preview.mjs";
 
 /** Windows 忽略 POSIX mode；在写入完整接口备份前移除继承 ACL，只保留当前用户。 */
 function protectEvidenceDir(dir) {
@@ -93,6 +85,7 @@ export async function deleteProjectEndpoint({
   baseUrl,
   workDir,
   allowWrite = false,
+  previewId,
 }) {
   if (!/^\d+$/.test(projectId) || !/^\d+$/.test(endpointId))
     throw new Error("projectId 和 endpointId 必须是纯数字");
@@ -137,7 +130,12 @@ export async function deleteProjectEndpoint({
       folderId: full.data.folderId,
     };
     save("plan.json", plan);
-    if (!allowWrite) return { status: "preview", workDir: dir, plan };
+    const baseline = { projectId, baseUrl, before, endpointId, detail: full.data };
+    if (!allowWrite) {
+      const preview = savePreview(dir, token, baseline, expected);
+      return { status: "preview", workDir: dir, plan, ...preview };
+    }
+    checkPreview(previewId, baseline);
     const latest = await getProjectEndpoint(options);
     verifyIdentity(latest, projectId, endpointId, method, expectedPath);
     if (!equal(full.data, latest.data))

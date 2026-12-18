@@ -183,6 +183,11 @@ test("preview backs up full endpoint and project without deleting", () =>
   fixture(async (options, state) => {
     const result = await remove(options);
     assert.equal(result.status, "preview");
+    const html = readFileSync(result.previewFile, "utf8");
+    assert.match(html, /POST \/old/);
+    assert.match(html, /删除接口定义/);
+    assert.doesNotMatch(html, /Keep|\/other|afs-test-secret/);
+    assert.match(result.previewId, /^[a-f0-9]{64}$/);
     assert.equal(state.deletes, 0);
     assert.equal(state.gets, 1);
     const full = JSON.parse(
@@ -208,6 +213,19 @@ test("preview backs up full endpoint and project without deleting", () =>
       );
     }
   }));
+// 同路径的其它方法不参与删除，详情变动使之前的确认失效。
+test("deletion checks the exact preview even when the last method disappears", () =>
+  fixture(async (options, state) => {
+    const { previewId, previewFile } = await remove(options);
+    assert.match(readFileSync(previewFile, "utf8"), /POST \/old/);
+    state.detail.folderId++;
+    const write = { ...options, allowWrite: true, previewId };
+    await assert.rejects(remove(write), /重新预览/);
+    assert.equal(state.deletes, 0);
+    state.detail.folderId--;
+    assert.equal((await remove(write)).status, "verified");
+    assert.equal(state.deletes, 1);
+  }, "single"));
 for (const mode of ["normal", "single", "emptyPath"]) {
   test(`authorized deletion verifies only target operation removed: ${mode}`, () =>
     fixture(async (options, state) => {
@@ -341,6 +359,7 @@ test("CLI help works without credentials and rejects unknown flags", async () =>
   const help = await cli(["-h"], { APIFOX_API_KEY: "" });
   assert.equal(help.code, 0, help.stderr);
   assert.match(help.stdout, /--allow-write/);
+  assert.match(help.stdout, /--preview-id/);
   const bad = await cli(["--surprise"]);
   assert.notEqual(bad.code, 0);
   assert.match(bad.stderr, /未知参数/);
@@ -369,6 +388,24 @@ for (const allowWrite of [false, true]) {
       assert.equal(state.deletes, allowWrite ? 1 : 0);
     }));
 }
+
+test("CLI rejects a changed deletion plan before sending DELETE", () =>
+  fixture(async (options, state) => {
+    const args = [
+      "--endpoint-id=456", "--expected-method=post", "--expected-path=/old",
+      `--work-dir=${options.workDir}`,
+    ];
+    const env = {
+      CLAUDE_SKILL_DIR: options.workDir, APIFOX_API_KEY: options.token,
+      APIFOX_PROJECT_ID: "123", APIFOX_API_BASE_URL: options.baseUrl,
+    };
+    const preview = JSON.parse((await cli(args, env)).stdout);
+    state.detail.description = "changed";
+    const result = await cli([...args, "--allow-write", `--preview-id=${preview.previewId}`], env);
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /重新预览/);
+    assert.equal(state.deletes, 0);
+  }));
 
 test("all saved evidence redacts reflected credentials", () =>
   fixture(async (options) => {

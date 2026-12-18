@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'"
+    />
+    <title>{{title}} · 变更预览</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --ink: #202c42;
+        --sub: #5f6d83;
+        --line: #dde4ed;
+        --panel: #f6f8fb;
+        --purple: #6946d9;
+        --green: #04704a;
+        --red: #bd3244;
+        --mono: Consolas, "SFMono-Regular", "Microsoft YaHei UI", monospace;
+      }
+      body {
+        margin: 0;
+        background: #fff;
+        color: var(--ink);
+        font:
+          14px/1.55 system-ui,
+          "Microsoft YaHei UI",
+          sans-serif;
+      }
+      main {
+        max-width: 1490px;
+        margin: auto;
+        padding: 24px 30px;
+      }
+      header,
+      nav,
+      .title,
+      .brand,
+      .ro,
+      .logo,
+      .pills,
+      .pill,
+      .tools,
+      label,
+      .switch,
+      summary,
+      footer,
+      .versions > div {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header,
+      nav,
+      .title,
+      .pills,
+      .tools,
+      footer,
+      summary {
+        flex-wrap: wrap;
+      }
+      header,
+      nav,
+      footer {
+        justify-content: space-between;
+      }
+      header {
+        margin: 0 0 19px;
+      }
+      .brand {
+        gap: 12px;
+        min-width: 0;
+      }
+      .logo {
+        background: #f3efff;
+        border-radius: 12px;
+        width: 40px;
+        height: 40px;
+        flex: none;
+        justify-content: center;
+        color: var(--purple);
+      }
+      h1,
+      h2 {
+        margin: 0;
+        font-size: 21px;
+        overflow-wrap: anywhere;
+        font-weight: 650;
+      }
+      h1 span {
+        font-weight: 500;
+        margin-left: 5px;
+      }
+      .ro {
+        font-size: 12px;
+        gap: 6px;
+        color: var(--sub);
+      }
+      .ro i {
+        width: 7px;
+        height: 7px;
+        background: #14a771;
+        border-radius: 50%;
+      }
+      code {
+        font-family: var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .versions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .versions > div {
+        flex-wrap: wrap;
+        padding: 14px 16px;
+        gap: 8px 12px;
+        border: 1px solid;
+        border-radius: 9px;
+        color: var(--sub);
+        font-size: 13px;
+      }
+      .versions .old {
+        border-color: #ffbfc2;
+      }
+      .versions .new {
+        border-color: #97dfbb;
+      }
+      .versions b {
+        border-radius: 5px;
+        font-size: 12px;
+        font-weight: 550;
+        color: white;
+        padding: 2px 9px;
+      }
+      .old b {
+        background: #d5444c;
+      }
+      .new b {
+        background: #0b935b;
+      }
+      nav {
+        margin: 17px 0 13px;
+      }
+      button,
+      label,
+      summary {
+        cursor: pointer;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        border: 0;
+        background: none;
+        padding: 0;
+      }
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--purple);
+        outline-offset: -2px;
+      }
+      .pills {
+        font-size: 13px;
+        gap: 8px;
+        min-width: 0;
+      }
+      .pill,
+      #more {
+        padding: 5px 10px;
+        gap: 7px;
+        font-size: 13px;
+        max-width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        flex-wrap: wrap;
+      }
+      .pill:hover,
+      .pill[aria-pressed="true"],
+      #more:hover {
+        border-color: #ab9be8;
+        background: #f7f5ff;
+      }
+      .pill strong {
+        color: var(--purple);
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .pill s,
+      .pill em {
+        font: 600 13px var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .pill em,
+      .pill.add strong {
+        color: var(--green);
+      }
+      .pill s,
+      .pill.remove strong {
+        color: var(--red);
+      }
+      .pill s {
+        text-decoration-color: #e39ca0;
+      }
+      .pill code {
+        font-size: 14px;
+      }
+      #rest {
+        margin: 0 0 12px;
+      }
+      .tools {
+        gap: 17px;
+        font-size: 13px;
+        color: var(--sub);
+      }
+      label {
+        gap: 7px;
+      }
+      input {
+        accent-color: var(--purple);
+        width: 15px;
+        height: 15px;
+        margin: 0;
+      }
+      .switch {
+        gap: 2px;
+        padding: 3px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+      }
+      .switch button {
+        border: 1px solid transparent;
+        border-radius: 5px;
+        padding: 3px 11px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .switch button[aria-pressed="true"] {
+        background: white;
+        color: var(--purple);
+        border-color: #e4e6f1;
+        box-shadow: 0 1px 2px #27304e0b;
+      }
+      .box {
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        overflow: hidden;
+        margin: 0 0 11px;
+      }
+      summary {
+        background: var(--panel);
+        padding: 10px 14px;
+        font-size: 13px;
+        min-height: 45px;
+        list-style: none;
+        overflow-wrap: anywhere;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary:hover {
+        background: #eff3f9;
+      }
+      summary b {
+        font-weight: 600;
+      }
+      summary small {
+        font-size: 12px;
+        margin-left: auto;
+        color: var(--sub);
+      }
+      summary code {
+        font-weight: 600;
+        font-size: 14px;
+      }
+      summary span {
+        color: var(--sub);
+      }
+      .tot {
+        color: var(--purple);
+        font-size: 12px;
+        margin-left: 6px;
+      }
+      .caret {
+        color: var(--sub);
+      }
+      details[open] .caret {
+        transform: rotate(90deg);
+      }
+      details[open] summary {
+        border-bottom: 1px solid var(--line);
+      }
+      .codegrid {
+        padding: 10px 0;
+        max-height: 530px;
+        overflow: auto;
+        font: 14px/23px var(--mono);
+        font-variant-ligatures: none;
+        tab-size: 2;
+      }
+      .line {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .line > :nth-child(2) {
+        border-left: 1px solid var(--line);
+      }
+      .cell {
+        display: grid;
+        grid-template-columns: 38px 22px minmax(0, 1fr);
+        padding-right: 10px;
+        min-width: 0;
+        align-items: stretch;
+      }
+      .cell i,
+      .cell b {
+        text-align: right;
+        font-style: normal;
+        font-size: 12px;
+        color: #8692a7;
+        user-select: none;
+      }
+      .cell i {
+        padding-right: 2px;
+      }
+      .cell b {
+        text-align: center;
+      }
+      .cell code {
+        display: block;
+        white-space: pre-wrap;
+        color: #33445e;
+        overflow-wrap: anywhere;
+      }
+      .key {
+        color: #08765e;
+      }
+      .str {
+        color: #1d57bd;
+      }
+      .literal {
+        color: #8436af;
+      }
+      .del {
+        background: #ffebed;
+      }
+      .ins {
+        background: #dff8eb;
+      }
+      .del b,
+      .del i {
+        background: #ffdce0;
+        color: #a52439;
+      }
+      .ins b,
+      .ins i {
+        background: #c7f1dc;
+        color: #046647;
+      }
+      .pad {
+        background: repeating-linear-gradient(-45deg, #fbfcfe 0 5px, #d9e1ea 5px 6px);
+      }
+      mark {
+        color: inherit;
+        border-radius: 3px;
+        font-weight: bold;
+        padding: 1px 0;
+      }
+      .del mark {
+        background: #ffb7c1;
+        color: #7b1229;
+      }
+      .ins mark {
+        background: #8ae0b4;
+        color: #0a4c34;
+      }
+      .focus .cell {
+        box-shadow: inset 3px 0 var(--purple);
+      }
+      .focus .cell code {
+        font-weight: 600;
+      }
+      .line:hover .cell:not(.del, .ins) {
+        background: #f8f9fc;
+      }
+      body.yaml .j,
+      body:not(.yaml) .y,
+      .compact .context,
+      [hidden] {
+        display: none !important;
+      }
+      .title {
+        margin: 21px 1px 11px;
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .title h2 {
+        font-size: 14px;
+        color: var(--ink);
+      }
+      .title button {
+        margin-left: auto;
+        color: var(--purple);
+        font-size: 13px;
+      }
+      .method {
+        color: var(--green);
+        font: 600 13px/1.6 var(--mono);
+        min-width: 33px;
+      }
+      .method.POST,
+      .method.PUT,
+      .method.PATCH {
+        color: #2c62b3;
+      }
+      .method.DELETE {
+        color: var(--red);
+      }
+      .subhead {
+        padding: 8px 16px;
+        background: #fbfaff;
+        border-bottom: 1px solid var(--line);
+        font: 13px/1.6 var(--mono);
+        color: var(--sub);
+        overflow-wrap: anywhere;
+      }
+      .subhead b {
+        color: var(--purple);
+      }
+      footer {
+        padding-top: 7px;
+        color: var(--sub);
+        font-size: 12px;
+      }
+      .empty {
+        padding: 40px;
+        text-align: center;
+        border-radius: 9px;
+        background: var(--panel);
+        margin: 20px 0;
+      }
+      @media (max-width: 900px) {
+        main {
+          padding: 16px;
+        }
+        .cell {
+          grid-template-columns: 27px 18px minmax(0, 1fr);
+          padding-right: 5px;
+        }
+        .codegrid {
+          font-size: 13px;
+          line-height: 22px;
+        }
+        .versions > div {
+          padding: 11px 12px;
+        }
+        .tools {
+          gap: 12px;
+        }
+        h1 {
+          font-size: 18px;
+        }
+        .chips {
+          gap: 5px;
+        }
+      }
+      @media (max-width: 640px) {
+        main {
+          padding: 11px;
+        }
+        .ro,
+        .title span,
+        .tot {
+          display: none;
+        }
+        .versions {
+          gap: 7px;
+        }
+        .versions > div {
+          padding: 8px;
+        }
+        .versions code {
+          font-size: 11px;
+        }
+        .line {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .line > :nth-child(2) {
+          border: 0;
+        }
+        .same > :first-child,
+        .pad {
+          display: none;
+        }
+        .cell {
+          grid-template-columns: 28px 19px minmax(0, 1fr);
+        }
+        summary {
+          padding: 10px;
+          font-size: 12px;
+          gap: 6px;
+        }
+        summary small {
+          font-size: 11px;
+        }
+        .title {
+          margin-top: 14px;
+        }
+        .pill {
+          padding: 5px 7px;
+          gap: 5px;
+        }
+        .pill code {
+          font-size: 12px;
+        }
+        nav {
+          margin: 12px 0;
+        }
+        .pills > b {
+          display: none;
+        }
+        .tools {
+          width: 100%;
+          justify-content: space-between;
+        }
+      }
+    </style>
+  </head>
+  <body class="yaml">
+    <main>
+      <header>
+        <div class="brand">
+          <div class="logo">
+            <svg
+              width="26"
+              height="26"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              fill="none"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 3h16v18H4zM12 3v18M6 9h4M14 9h4M16 7v4" />
+            </svg>
+          </div>
+          <h1>
+            {{title}}
+            <span>变更预览</span>
+          </h1>
+        </div>
+        <div class="ro">
+          <i></i>
+          本地只读
+        </div>
+      </header>
+      <div class="versions">
+        <div class="old">
+          <b>修改前</b>
+          <code>{{leftName}}</code>
+        </div>
+        <div class="new">
+          <b>拟更新</b>
+          <code>{{rightName}}</code>
+        </div>
+      </div>
+
+      {{comparison}} {{related}}
+      <footer>
+        <span>离线预览 · 关闭页面不会提交变更</span>
+        <span>{{caption}}</span>
+      </footer>
+    </main>
+    <script>
+      // 引用位置按需复用主视图，避免同一变更重复写入文件。
+      (function () {
+        const all = (sel) => Array.from(document.querySelectorAll(sel));
+        const one = (sel) => document.querySelector(sel);
+        const related = all(".related");
+        const master = one("#expand");
+        function reveal(d) {
+          if (d.open)
+            for (const slot of d.querySelectorAll(".slot:empty")) {
+              const grid = one("#g" + slot.dataset.id + " .codegrid").cloneNode(true);
+              for (const l of grid.querySelectorAll(".focus")) l.classList.remove("focus");
+              slot.append(grid);
+            }
+          master.textContent = related.every((g) => g.open) ? "全部收起" : "全部展开";
+        }
+        for (const d of related) d.ontoggle = () => reveal(d);
+        if (master)
+          master.onclick = () => {
+            const open = related.some((d) => !d.open);
+            for (const d of related) {
+              d.open = open;
+              reveal(d);
+            }
+          };
+        for (const b of all("[data-mode]"))
+          b.onclick = () => {
+            document.body.classList.toggle("yaml", b.dataset.mode === "yaml");
+            for (const btn of all("[data-mode]")) btn.setAttribute("aria-pressed", String(btn === b));
+          };
+        const only = one("#only");
+        if (only) only.onchange = () => document.body.classList.toggle("compact", only.checked);
+        const more = one("#more");
+        if (more)
+          more.onclick = () => {
+            const rest = one("#rest");
+            rest.hidden = !rest.hidden;
+            more.textContent = rest.hidden ? "其余 " + rest.children.length + " 处" : "收起";
+          };
+        for (const button of all("[data-go]"))
+          button.onclick = () => {
+            const back = button.getAttribute("aria-pressed") === "true";
+            for (const other of all("[data-go]"))
+              other.setAttribute("aria-pressed", String(other === button && !back));
+            for (const row of all(".focus")) row.classList.remove("focus");
+            if (back) return;
+            const group = one("#g" + button.dataset.go);
+            group.open = true;
+            const affected = group.querySelectorAll('[data-n="' + button.dataset.num + '"]');
+            for (const row of affected) row.classList.add("focus");
+            Array.from(affected)
+              .find((row) => row.offsetHeight)
+              ?.scrollIntoView({ block: "nearest" });
+          };
+      })();
+    </script>
+  </body>
+</html>
