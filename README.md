@@ -103,6 +103,18 @@ node skills/apifox-skill/scripts/run-request.mjs --project-id=345162 --environme
 
 在 Windows Git Bash 下，`--path=/...` 可能被 MSYS 改写；可在命令前加 `MSYS_NO_PATHCONV=1`。
 
+### 批量测试接口
+
+使用 Node.js 18.3.0 及以上版本。将[计划示例](skills/apifox-skill/docs/api-testing.md)保存为 `plan.json`，按目标项目替换接口和字段，然后在仓库根目录预览。
+
+```bash
+node skills/apifox-skill/scripts/run-suite.mjs --plan plan.json --environment dev --preview
+```
+
+预览会读取项目文档和环境，不发送业务请求。纯只读计划去掉 `--preview` 后按序执行。含写操作时默认整批预览，用户确认后去掉 `--preview`，同时传入 `--allow-write` 和匹配的 `--preview-id`。请区分预览与实际通过，两者退出码均为 0。
+
+批量脚本支持响应断言和步骤间传值。执行结束后按 `evidenceFile` 查看逐步结果，`failed` 或 `blocked` 时也会返回证据路径。分享前复核脱敏，不要提交本地计划或执行证据。
+
 ## 常用提示词示例
 
 ```text
@@ -131,12 +143,14 @@ apifox-skill/
         ├── SKILL.md                # 斜杠命令工作流
         ├── .env.example            # 环境变量占位示例
         ├── .gitignore              # 忽略 .env、.output 和 data/cache
+        ├── docs/api-testing.md     # 批量测试计划与证据
         └── scripts/
             ├── read-config.mjs     # 读取并校验环境变量
             ├── fetch-project.mjs   # 拉取项目接口文档并缓存
             ├── read-project.mjs    # 读取缓存的接口文档
             ├── refresh-project.mjs # 刷新缓存
             ├── run-request.mjs     # 按环境调用接口
+            ├── run-suite.mjs       # 批量测试入口
             ├── preview-changes.mjs # 本地 JSON 快照对比
             ├── import-openapi.mjs  # 预览或导入模型和接口
             ├── delete-endpoint.mjs # 预览或删除指定接口
@@ -147,9 +161,15 @@ apifox-skill/
             │   ├── preview.mjs     # 保存预览和核对预览标识
             │   ├── config.mjs      # 环境变量读取与校验
             │   ├── apifox.mjs      # Apifox Open API 客户端
+            │   ├── request.mjs     # 业务请求准备与发送
+            │   ├── suite.mjs       # 步骤执行与结果汇总
+            │   ├── suite-plan.mjs  # 预检、依赖与变量
+            │   ├── suite-checks.mjs # 断言与模型检查
+            │   ├── suite-evidence.mjs # 脱敏与证据存储
             │   └── cache.mjs       # 本地缓存管理
             └── test/
                 ├── diff.test.mjs   # 离线预览测试
+                ├── suite.test.mjs  # 批量计划及文档示例回归
                 └── e2e.mjs         # 端到端测试
 ```
 

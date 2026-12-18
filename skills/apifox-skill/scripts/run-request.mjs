@@ -29,15 +29,16 @@ Usage:
 
 Options:
   --project-id                项目 ID，默认使用 APIFOX_PROJECT_ID
-  --environment               环境名称或 ID，必填
+  --environment               环境名称或 ID，必填且必须唯一匹配
   --method                    HTTP 方法，默认 GET
   --path                      OpenAPI 中的路径，必填
   --path-param=name=value     路径参数，可重复
   --query=name=value          查询参数，可重复
   --body-file=<file>          JSON 请求体文件
-  --allow-write               显式允许 POST/PUT/PATCH/DELETE
+  --allow-write               确认计划后允许本次 POST/PUT/PATCH/DELETE
   --help                      显示帮助
 
+单次调用输出响应正文，分享前检查脱敏。批量测试使用 run-suite.mjs。
 Apifox 私有化部署使用 APIFOX_API_BASE_URL 指定 Open API 地址。`);
 }
 

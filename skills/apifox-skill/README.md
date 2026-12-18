@@ -1,6 +1,6 @@
 # Apifox 文档与模型同步
 
-支持读取项目文档、调用指定环境的业务接口，以及新建或更新公共数据模型、枚举与接口定义，按 ID 删除接口定义。运行环境为 Node.js 18 及以上，无新增依赖。
+支持读取项目文档、单次调用和批量测试业务接口，以及新建或更新公共数据模型、枚举与接口定义，按 ID 删除接口定义。需要 Node.js 18 及以上，批量测试需 18.3.0 及以上，无新增依赖。
 
 ## 1. 使用入口
 
@@ -12,8 +12,18 @@ node scripts/delete-endpoint.mjs -h
 node scripts/preview-changes.mjs -h
 node scripts/fetch-project.mjs -h
 node scripts/run-request.mjs -h
+node scripts/run-suite.mjs -h
 node scripts/resolve-doc-link.mjs -h
 ```
+
+单次调用用 `run-request.mjs`。批量测试用 `run-suite.mjs`（Node.js 18.3.0 及以上）。两者均实时读取项目文档和环境，用 `--environment` 指定唯一匹配的名称或 ID，使用默认项目或传入 `--project-id`。
+
+| 业务操作 | 确认后的写入参数                                             | 结果                                                       |
+| :------- | :----------------------------------------------------------- | :--------------------------------------------------------- |
+| 单次调用 | `--allow-write`                                              | 终端返回单次响应，分享前检查脱敏                           |
+| 批量测试 | 同时传入 `--allow-write` 和 `--preview-id`，移除 `--preview` | 含写操作默认整批预览。执行结束后按 `evidenceFile` 读取证据 |
+
+参见[批量测试计划与证据](docs/api-testing.md)。批量证据的父目录用 `--out` 指定，默认是技能目录下的 `.output/`。下文的项目定义导入、删除和回读规则仅适用于对应的定义操作。
 
 示例从技能目录运行，其他目录可用脚本绝对路径。连接配置优先读取进程环境变量，缺失时读取技能目录的 `.env`，参见 [`.env.example`](.env.example)。远端操作需要 `APIFOX_API_KEY`，导入和删除可传入 `--project-id` 或使用默认的 `APIFOX_PROJECT_ID`。`APIFOX_API_BASE_URL` 可选。`CLAUDE_SKILL_DIR` 可指定技能目录。
 
@@ -21,10 +31,10 @@ node scripts/resolve-doc-link.mjs -h
 
 导入和删除命令默认读取远端定义并生成本地预览，不写远端。返回的 `previewFile` 指向本轮证据目录的 `preview.html`，可反复打开。生成 HTML 只需 Node.js。两个命令的 `--open` 和 `--png` 仅限预览，不能与 `--allow-write` 同用。
 
-| 命令 | 截取首屏 | 截图失败 |
-| --- | --- | --- |
+| 命令                                        | 截取首屏                                                | 截图失败                                                  |
+| :------------------------------------------ | :------------------------------------------------------ | :-------------------------------------------------------- |
 | `import-openapi.mjs`、`delete-endpoint.mjs` | 加 `--png`，由 `previewImage` 返回 `preview.png` 的路径 | 保留 HTML，仍返回 `status=preview` 和 `previewImageError` |
-| `preview-changes.mjs` | 加 `--png diff.png`，必须提供输出路径 | 保留 HTML，返回非零退出码 |
+| `preview-changes.mjs`                       | 加 `--png diff.png`，必须提供输出路径                   | 保留 HTML，返回非零退出码                                 |
 
 三个命令均可加 `--open` 打开报告。打开和截图可使用 Chrome、Edge 或 Chromium。若找不到浏览器，在**进程环境**中将 `PREVIEW_BROWSER` 设为浏览器程序的绝对路径，该变量不从 `.env` 读取。
 
@@ -42,7 +52,7 @@ node scripts/preview-changes.mjs before.json after.json -o diff.html --open
 
 用户明确确认本次定义变更后，将下文的 `PREVIEW_ID` 替换为预览返回的 `previewId`。脚本重新读取远端，核对服务地址、项目 ID 和项目快照。导入时还核对筛选后的输入与是否导入接口，删除时还核对接口 ID 和完整详情。标识不匹配时停止，须重新预览并确认。
 
-交互式确认由 Agent 发起。直接运行 CLI 时，单独传入 `--allow-write` 也能写入，且不会核对上一次预览。Skill 执行导入或删除必须同时携带 `--preview-id`。
+交互式确认由 Agent 发起。直接运行定义导入或删除命令时，单独传入 `--allow-write` 也能写入，且不会核对上一次预览。Skill 执行导入或删除必须同时携带 `--preview-id`。批量测试命令自身强制核对写入标识。
 
 ## 2. 公共模型同步示例
 
@@ -93,6 +103,8 @@ multipart 接口沿用同一导入命令。私有部署导出的表单说明或�
 同一响应有图片、文件及 JSON 错误等多种 Content-Type 时，保留标准 OpenAPI `content` 定义。对已确认的“首媒体类型保留、末尾 schema 合并”部署差异，内置流程核对整个项目和原生接口后，通过 `additionalContent` 补齐响应，再严格回读；不会用错误 JSON 替代二进制响应。报告的 `multiContent` 给出实际修复的状态码和媒体类型。支持范围与停止条件见 [多种 Content-Type](SKILL.md#同一响应的多种-content-type)。
 
 ## 5. 验证
+
+单独验证批量测试可运行 `node --test scripts/test/suite.test.mjs`。用例通过本地模拟服务检查文档示例、写入确认标识、依赖阻塞、传值、断言和证据脱敏。完整离线检查还包括以下命令。
 
 ```bash
 node --test scripts/test/*.test.mjs

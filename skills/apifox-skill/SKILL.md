@@ -1,6 +1,6 @@
 ---
 name: apifox-skill
-description: "Use when the user requests Apifox API documentation, calls to documented endpoints, OpenAPI import, shared data models or enums, model references, or updates and deletion of Apifox interface definitions, including private deployments. 适用于读取接口文档、新建或更新数据模型、公共枚举及关联接口，以及按 ID 删除接口定义、查找并核验已发布接口文档链接。"
+description: "Use for Apifox API documentation, individual requests, API test plans, OpenAPI import, shared models or enums, and interface management, including private deployments. 适用于读取接口文档、单次调用、批量测试与断言、新建或更新数据模型、公共枚举及关联接口，以及按 ID 删除接口定义、查找并核验已发布接口文档链接。"
 disable-model-invocation: true
 allowed-tools: Bash(node *)
 argument-hint: "[--project-id=123]"
@@ -10,7 +10,12 @@ argument-hint: "[--project-id=123]"
 
 ## 执行入口
 
-读取文档、调用业务接口、修改 Apifox 项目定义是三类操作。新建或更新模型和接口定义使用 `scripts/import-openapi.mjs`，删除接口定义使用 `scripts/delete-endpoint.mjs`，调用业务接口使用 `scripts/run-request.mjs`。
+读取文档、调用业务接口、修改 Apifox 项目定义是三类操作。新建或更新模型和接口定义使用 `scripts/import-openapi.mjs`，删除接口定义使用 `scripts/delete-endpoint.mjs`。
+
+- **单次调用**。用户只想看返回时使用 `scripts/run-request.mjs`。
+- **功能测试或验收**。用户说“测一下接口”时先读[批量测试说明](docs/api-testing.md)，按需求与契约组织用例，缺少覆盖时补充正常、边界和异常场景。用 `scripts/run-suite.mjs` 执行计划，逐例核验并交付结果、证据和未验证项。已有明确执行计划时按指定范围执行。
+
+> **NOTICE** 含写请求的批量计划先预览整批，展示具体计划并取得用户明确确认后，才传入 `--allow-write` 和原 `--preview-id`。计划、目标或契约变化须重新预览并确认。
 
 普通使用先执行目标脚本 `-h`，参数和默认值以帮助输出为准。检查环境变量使用 `read-config.mjs`。普通使用不读取 `scripts/` 源码；仅在修改脚本或诊断脚本故障时读取。通过 `node` 调用脚本。若 `CLAUDE_SKILL_DIR` 未设置，执行下文命令时将 `${CLAUDE_SKILL_DIR}` 替换为本文件所在目录的绝对路径。
 
@@ -26,7 +31,7 @@ argument-hint: "[--project-id=123]"
 4. **按答复处理**。等待用户明确确认本次计划后才执行。工具返回“提问已发送”不代表用户已确认。选择暂不执行、取消、未答复、答复含糊或工具调用失败时，保留预览，不写入。用户要求调整，或目标、输入、远端快照发生变化时，更新预览和计划并再次提问。
 5. **执行定义变更**。确认后沿用相同目标、输入及范围，去掉 `--open`、`--png`，传入 `--allow-write` 和本次返回的 `--preview-id=<previewId>`。标识仅用于核对版本，不能代替确认。标识不匹配时重新预览并确认，不得去掉标识强行重试。
 
-业务接口写请求先展示具体请求计划表，标明项目、环境、方法、路径、数据和副作用，再按第 3、4 步提问并处理答复，确认后才传 `--allow-write`。业务请求没有项目定义快照，不能把预测的业务结果伪装成 Diff。所有展示材料都须检查脱敏，不展示令牌、敏感请求体或请求头变量值。
+业务接口写请求先展示具体请求计划表，标明项目、环境、方法、路径、数据和副作用，再按第 3、4 步提问并处理答复。确认后单次调用传 `--allow-write`，批量测试还必须传入本次 `--preview-id`。批量预览核对计划和接口契约，不生成项目定义变更的 HTML Diff，也不预测业务结果。所有展示材料都须检查脱敏，不展示令牌、敏感请求体或请求头变量值。
 
 表格按实际预览结果填写，逐项对比字段或媒体类型；以下内容仅示范格式，不能当成真实接口变更：
 
@@ -45,6 +50,7 @@ argument-hint: "[--project-id=123]"
 - `scripts/read-project.mjs`：读取缓存的接口文档
 - `scripts/refresh-project.mjs`：强制刷新缓存
 - `scripts/run-request.mjs`：使用 Apifox 环境调用文档中的接口并输出响应
+- `scripts/run-suite.mjs`：执行批量计划，按依赖传值、校验响应并保存脱敏证据
 - `scripts/preview-changes.mjs`：纯本地比较两份完整 JSON 快照，生成离线 HTML，不访问远端
 - `scripts/import-openapi.mjs`：预览或导入模型及可选接口，自动备份、检查统计并回读验证
 - `scripts/delete-endpoint.mjs`：按 ID 定点删除接口，默认预览，核对身份并验证只删除目标
@@ -124,7 +130,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/refresh-project.mjs"
 
 ### 示例 5：使用指定环境调用接口
 
-先确认项目和环境名称、HTTP 方法、路径。默认只执行 `GET` 或 `HEAD`；对 `POST`、`PUT`、`PATCH`、`DELETE`，按上述规则展示具体计划并取得确认后，才传入 `--allow-write`。脚本只调用 OpenAPI 中定义的路径，不输出访问令牌或环境变量值。
+单次调用先核对项目、环境名称或 ID、HTTP 方法和路径。环境必须唯一匹配，脚本只调用 OpenAPI 已定义的方法和路径。默认只执行 `GET` 或 `HEAD`。对 `POST`、`PUT`、`PATCH`、`DELETE`，按上述规则展示具体计划并取得确认后，才给 `run-request.mjs` 传入 `--allow-write`。
 
 ```bash
 node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
@@ -132,9 +138,19 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
   --method=GET --path=/ugreen/v1/ebook/fonts
 ```
 
-路径参数用 `--path-param=book_id=123`，查询参数用可重复的 `--query=name=value`。JSON 请求体从 `--body-file` 读取，避免在命令行传入敏感内容。返回 HTTP 状态、耗时、内容类型及响应体；非文本响应不输出字节内容。不要把令牌、请求头变量或敏感请求体粘贴到回复或日志。
+路径参数用 `--path-param=book_id=123`，查询参数用可重复的 `--query=name=value`。JSON 请求体从 `--body-file` 读取，避免在命令行传入敏感内容。返回 HTTP 状态、耗时、内容类型及响应体，非文本响应不输出字节内容。单次调用的响应正文没有批量证据的脱敏处理，服务端可能回显敏感值。分享或记录前先检查脱敏。
 
 私有化部署用 `APIFOX_API_BASE_URL` 配置 Apifox Open API 地址；业务请求地址从所选环境读取。Git Bash 中以 `/` 开头的 `--path` 可能被 MSYS 改写，使用 `MSYS_NO_PATHCONV=1`。
+
+### 示例 6：批量测试接口
+
+使用 Node.js 18.3.0 及以上版本，按[计划示例](docs/api-testing.md)准备 `plan.json`。以下命令仅预览，需连接 Apifox 读取文档和环境。
+
+```bash
+node "${CLAUDE_SKILL_DIR}/scripts/run-suite.mjs" --environment=dev --plan=plan.json --preview
+```
+
+纯只读计划去掉 `--preview` 后执行。含写入的计划在确认后去掉 `--preview`，同时传入 `--allow-write` 和匹配的 `--preview-id`。预览返回计划摘要，执行结束才返回 `evidenceFile`。收到 `failed` 或 `blocked` 时仍要读取证据，不能只看退出码。
 
 ## 交付接口文档链接
 
@@ -220,7 +236,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 
 ## 前置条件
 
-- Node.js >= 18，本地快照对比无需 Apifox 配置。
+- Node.js >= 18，批量测试需 18.3.0 及以上。本地快照对比无需 Apifox 配置。
 - 使用 `--open` 或 `--png` 时需要本机浏览器，可用进程环境变量 `PREVIEW_BROWSER` 指定浏览器程序的绝对路径。
 - 远端操作需要 Apifox API 访问令牌（Apifox 头像 → 账号设置 → API 访问令牌 → 新建）和项目 ID（Apifox 项目 → 项目设置 → 基本设置，纯数字）。
 
@@ -232,6 +248,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 ~/.claude/skills/apifox-skill/
 ├── SKILL.md                # 本文件
 ├── .env.example            # 环境变量示例
+├── docs/api-testing.md     # 批量计划、断言和证据格式
 ├── .gitignore              # 忽略 .env、.output 和 data/cache
 └── scripts/
     ├── read-config.mjs     # 检查环境变量
@@ -239,6 +256,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
     ├── read-project.mjs    # 读取缓存的接口文档
     ├── refresh-project.mjs # 刷新缓存
     ├── run-request.mjs     # 按环境调用接口
+    ├── run-suite.mjs       # 批量测试、断言与证据
     ├── preview-changes.mjs # 完整 JSON 快照离线对比
     ├── import-openapi.mjs  # 预览、导入、备份与回读验证
     ├── delete-endpoint.mjs # 按 ID 删除、身份核对与回读验证
@@ -246,6 +264,11 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
     ├── lib/
     │   ├── config.mjs      # 环境变量读取与校验
     │   ├── apifox.mjs      # Apifox Open API 客户端
+    │   ├── request.mjs     # 单次与批量共用的请求准备和发送
+    │   ├── suite.mjs       # 执行顺序与步骤结果
+    │   ├── suite-plan.mjs  # 预检、依赖、变量和预览标识
+    │   ├── suite-checks.mjs # 响应断言与模型检查
+    │   ├── suite-evidence.mjs # 脱敏、事件与汇总文件
     │   ├── import.mjs      # 导入及目标内容验证
     │   ├── diff/           # 通用 JSON 比较、模板、渲染与本地查看
     │   ├── openapi-diff.mjs # 按变更范围合成、分组、识别引用
@@ -255,6 +278,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
     │   ├── docs-link.mjs   # 发布站点发现、目录取链及页面身份核验
     │   └── cache.mjs       # 本地缓存管理
     └── test/
+        ├── suite.test.mjs  # 批量计划及文档示例回归
         ├── import.test.mjs # 导入离线回归
         ├── diff.test.mjs   # 离线 Diff 与脱敏回归
         ├── delete.test.mjs # 删除离线回归
@@ -265,7 +289,8 @@ node "${CLAUDE_SKILL_DIR}/scripts/run-request.mjs" \
 ## 完成检查
 
 - [ ] 使用默认项目时，`read-config.mjs` 返回 `status=ready`，目标项目读取成功
-- [ ] 用自然语言请求时，AI 自动调用 `fetch-project` / `read-project`
+- [ ] 读取缓存文档时按需使用 `fetch-project` / `read-project`。单次请求和批量测试直接读取当前项目文档及环境
+- [ ] 批量预览只交付计划。实际测试按 `steps` 核对判定，按 `requests` 核对已尝试的请求和响应或错误，说明未执行的步骤
 - [ ] AI 能基于接口文档生成代码
 - [ ] 写入前已展示计划并调用交互式提问工具，只有工具不可用时才改用聊天提问。已取得用户对本次计划的明确确认
 - [ ] 写入项目定义前已交付持久 Diff 链接和简表，执行时带上同一 `previewId`
