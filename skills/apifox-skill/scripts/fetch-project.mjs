@@ -11,7 +11,7 @@
  */
 
 import { readConfig } from "./lib/config.mjs";
-import { exportProjectOpenAPI } from "./lib/apifox.mjs";
+import { exportProjectOpenAPI, getProject } from "./lib/apifox.mjs";
 import {
   hasProjectCache,
   clearProjectCache,
@@ -69,10 +69,30 @@ async function main() {
     token: cfg.token,
     baseUrl: cfg.baseUrl,
   });
-  const { original, index, metadata } = writeProjectCache(project.id, spec);
+
+  // 项目详情才是可信的项目身份；info.title 可能是模块名。
+  // 名称只用于展示，取不到时降级并告警，不影响已完成的文档缓存。
+  let projectName = "";
+  try {
+    const detail = await getProject({
+      projectId: project.id,
+      token: cfg.token,
+      baseUrl: cfg.baseUrl,
+    });
+    projectName = detail.name;
+  } catch (error) {
+    console.error(
+      `⚠️ 未能读取项目名称：${error.message}；缓存仍可用，项目名留空`,
+    );
+  }
+
+  const { original, index, metadata } = writeProjectCache(project.id, spec, {
+    projectName,
+  });
 
   console.log("✅ 拉取完成");
-  console.log(`  标题：${metadata.title || "(无)"}`);
+  console.log(`  项目：${metadata.projectName || "(未取到)"} (${metadata.projectId})`);
+  console.log(`  模块：${metadata.moduleTitle || "(无)"}`);
   console.log(`  版本：${metadata.version || "(无)"}`);
   console.log(`  接口数：${metadata.pathCount}`);
   console.log(`  缓存文件：`);

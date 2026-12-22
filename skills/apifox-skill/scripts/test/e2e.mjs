@@ -18,7 +18,7 @@ const TMP = mkdtempSync(path.join(os.tmpdir(), "apifox-skill-e2e-"));
 process.env.CLAUDE_SKILL_DIR = TMP;
 
 const { readConfig, checkConfig } = await import("../lib/config.mjs");
-const { exportProjectOpenAPI, listProjectEnvironments } = await import("../lib/apifox.mjs");
+const { exportProjectOpenAPI, getProject, listProjectEnvironments } = await import("../lib/apifox.mjs");
 const { runRequest } = await import("../lib/request.mjs");
 const { writeProjectCache, readProjectCache, readProjectIndex, hasProjectCache, listCachedProjects } = await import("../lib/cache.mjs");
 
@@ -52,6 +52,11 @@ function startMockServer() {
         const address = server.address();
         res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
         res.end(JSON.stringify({ success: true, data: [{ id: 1, name: "dev", baseUrl: `http://127.0.0.1:${address.port}`, variables: [{ name: "api-key", value: "test-secret" }] }] }));
+        return;
+      }
+      if (req.url === "/api/v1/projects/111111" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
+        res.end(JSON.stringify({ success: true, data: { id: 111111, name: "订单系统" } }));
         return;
       }
       if (req.url === "/users" && (req.method === "GET" || req.method === "POST")) {
@@ -123,6 +128,10 @@ try {
     const spec = await exportProjectOpenAPI({ projectId: "111111", token: "afs-test-token-123" });
     assert.strictEqual(spec.info.title, "Orders API");
 
+    // 项目名来自项目详情，与 spec 的 info.title（模块名）是两件事
+    const detail = await getProject({ projectId: "111111", token: "afs-test-token-123" });
+    assert.deepStrictEqual(detail, { id: "111111", name: "订单系统" });
+
     const environments = await listProjectEnvironments({ projectId: "111111", token: "afs-test-token-123" });
     const result = await runRequest({ spec, environments, environmentName: "dev", method: "GET", path: "/users" });
     assert.strictEqual(result.status, 200);
@@ -133,8 +142,9 @@ try {
     const posted = await runRequest({ spec, environments, environmentName: "dev", method: "POST", path: "/users", body: "{}", allowWrite: true });
     assert.strictEqual(posted.status, 200);
 
-    const { metadata } = writeProjectCache("111111", spec);
-    assert.strictEqual(metadata.title, "Orders API");
+    const { metadata } = writeProjectCache("111111", spec, { projectName: detail.name });
+    assert.strictEqual(metadata.projectName, "订单系统");
+    assert.strictEqual(metadata.moduleTitle, "Orders API");
     assert.strictEqual(metadata.pathCount, 2);
   } finally {
     server.close();

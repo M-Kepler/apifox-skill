@@ -38,11 +38,16 @@ export function ensureProjectDir(projectId) {
 
 /**
  * Write spec data to cache.
+ *
+ * 项目名与导出的 spec 是两个身份来源：项目名取项目详情，spec 的 info.title
+ * 在部分部署里是模块名，单独记为 moduleTitle，不再冒充项目名。
+ *
  * @param {string} projectId
  * @param {object} spec
+ * @param {{ projectName?: string }} [identity]
  * @returns {{ original: string, index: string, metadata: object }}
  */
-export function writeProjectCache(projectId, spec) {
+export function writeProjectCache(projectId, spec, { projectName = "" } = {}) {
   ensureProjectDir(projectId);
   const original = originalPath(projectId);
   const index = indexPath(projectId);
@@ -50,8 +55,9 @@ export function writeProjectCache(projectId, spec) {
 
   const meta = {
     projectId,
+    projectName,
+    moduleTitle: spec.info?.title || "",
     fetchedAt: new Date().toISOString(),
-    title: spec.info?.title || "",
     version: spec.info?.version || "",
     pathCount: Object.keys(spec.paths || {}).length,
   };

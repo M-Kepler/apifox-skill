@@ -4,7 +4,7 @@
  * Minimal Apifox Open API client.
  *
  * Mirrors the core behavior of apifox-mcp-server without the MCP protocol
- * overhead. Fetches project/export-openapi and docs-sites/export-mcp-data.
+ * overhead. Reads project detail, export-openapi, environments and docs-sites.
  */
 
 const API_VERSION = "2024-03-28";
@@ -167,6 +167,44 @@ export function deleteProjectEndpointById(options) {
 }
 
 /**
+ * GET /api/v1/projects/{projectId}
+ *
+ * 项目详情是唯一可信的项目身份来源：导出 spec 的 info.title 在部分部署里
+ * 是模块名，不能当作项目名。同时按项目详情里的 id 复核目标身份。
+ */
+export async function getProject({
+  projectId,
+  token,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  if (!/^\d+$/.test(String(projectId)))
+    throw new Error("projectId 必须是纯数字");
+  const res = await fetchWithTimeout(
+    new URL(`/api/v1/projects/${projectId}`, baseUrl),
+    {
+      redirect: "manual",
+      headers: { ...authHeaders(token), "X-Project-Id": String(projectId) },
+      timeoutMs,
+    },
+  );
+  if (!res.ok) throw new Error(`读取项目详情失败：HTTP ${res.status}`);
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error("项目详情响应不是 JSON");
+  const result = await res.json();
+  if (result.success !== true || !result.data)
+    throw new Error("项目详情响应格式无效");
+  const id = String(result.data.id ?? "");
+  const name = String(result.data.name ?? "").trim();
+  if (id !== String(projectId))
+    throw new Error(
+      `项目详情身份不匹配：期望 ${projectId}，实际 ${id || "(空)"}`,
+    );
+  if (!name) throw new Error("项目详情缺少有效的项目名称");
+  return { id, name };
+}
+
+/**
  * POST /api/v1/projects/{projectId}/export-openapi
  *
  * @param {{ projectId: string, token: string, baseUrl?: string, timeoutMs?: number }} opts
@@ -215,35 +253,6 @@ export async function listProjectEnvironments({
     throw new Error("Apifox 环境响应格式无效");
   }
   return result.data;
-}
-
-/**
- * POST /api/v1/docs-sites/{siteId}/export-mcp-data
- *
- * @param {{ siteId: string, token: string, baseUrl?: string, timeoutMs?: number }} opts
- * @returns {Promise<object>}
- */
-export async function exportDocsSiteData({
-  siteId,
-  token,
-  baseUrl = defaultBaseUrl(),
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-}) {
-  const url = new URL(`/api/v1/docs-sites/${siteId}/export-mcp-data`, baseUrl);
-  const res = await fetchWithTimeout(url, {
-    method: "POST",
-    headers: authHeaders(token),
-    timeoutMs,
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(
-      `Apifox API 请求失败 (${res.status} ${res.statusText}): ${text}`,
-    );
-  }
-
-  return res.json();
 }
 
 /**
