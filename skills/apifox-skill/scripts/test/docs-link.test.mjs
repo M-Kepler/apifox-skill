@@ -29,13 +29,33 @@ function htmlFor(state, title = "用户详情 - 项目", prefix = "") {
 async function fixture(mode, run) {
   const hits = [];
   let origin;
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     hits.push([req.method, req.url, req.headers.authorization]);
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/projects/123/modules") {
+      res.end(
+        JSON.stringify({
+          success: true,
+          data: [
+            { id: 42, name: "Other", type: "MODULE" },
+            { id: 300368, name: "Default", type: "DEFAULT" },
+          ],
+        }),
+      );
+      return;
+    }
     if (req.url === "/api/v1/projects/123/export-openapi") {
       assert.equal(req.method, "POST");
       assert.equal(req.headers.authorization, "Bearer " + token);
-      res.end(JSON.stringify({ paths: { "/users/{id}": { get: {} } } }));
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const id = JSON.parse(body).moduleId === 42 ? 889 : 888;
+      const get = ["missingId", "pageModule"].includes(mode)
+        ? {}
+        : {
+            "x-run-in-apifox": `${origin}/web/project/123/apis/api-${id}-run`,
+          };
+      res.end(JSON.stringify({ paths: { "/users/{id}": { get } } }));
       return;
     }
     if (req.url === "/api/v1/projects/123/docs-sites") {
@@ -101,7 +121,8 @@ async function fixture(mode, run) {
     if (mode === "alternate") entry.to = "/apidoc/docs-site/44/api-888";
     if (mode === "foreignLink") entry.to = "https://example.invalid/doc";
     if (mode === "runLink") entry.to = "/web/project/123/apis/api-888-run";
-    const leaf = req.url === entry.to;
+    const other = mode === "samePath" && req.url === "/another";
+    const leaf = req.url === entry.to || other;
     const state = {
       docsIdTypeData: {
         projectId: mode === "pageIdentity" ? 456 : 123,
@@ -115,7 +136,13 @@ async function fixture(mode, run) {
         type: "apiDetail",
         data: {
           projectId: 123,
-          id: mode === "wrongId" && leaf ? 999 : 888,
+          id: mode === "wrongId" && leaf ? 999 : other ? 889 : 888,
+          moduleId:
+            mode === "missingId"
+              ? null
+              : mode === "wrongModule" || other
+                ? 42
+                : 300368,
           name: entry.name,
           method: mode === "wrongMethod" && leaf ? "post" : "get",
           path: mode === "wrongPath" && leaf ? "/wrong" : "/users/{id}",
@@ -125,10 +152,10 @@ async function fixture(mode, run) {
     // 目录中多个副本不能造成误判为多个接口；真正不同的目标必须阻止交付。
     if (mode === "unpublished")
       delete state.sidebarTree.selectedSidebarTreeNode;
-    if (mode === "ambiguousEntry")
+    if (mode === "ambiguousEntry" || mode === "samePath")
       state.sidebarTree.sidebarTreeList.push({
         ...entry,
-        id: 889,
+        id: mode === "samePath" ? 889 : 888,
         to: "/another",
       });
     res.end(
@@ -155,7 +182,7 @@ async function fixture(mode, run) {
 
 const args = { method: "GET", path: "/users/{id}" };
 
-for (const mode of ["normal", "alternate", "entities"]) {
+for (const mode of ["normal", "alternate", "entities", "pageModule"]) {
   test(`实际目录链接和正文核验：${mode}`, () =>
     fixture(mode, async (config, hits) => {
       const result = await resolveDocsLink(config, args);
@@ -168,7 +195,8 @@ for (const mode of ["normal", "alternate", "entities"]) {
             : "/apidoc/docs-site/44/888e0"),
       );
       assert.equal(result.endpointId, "888");
-      assert.equal(hits.length, 4);
+      assert.equal(result.moduleId, "300368");
+      assert.equal(hits.length, 5);
     }));
 }
 for (const mode of ["noSites", "inactive", "unpublished"]) {
@@ -212,6 +240,8 @@ for (const mode of [
   "wrongMethod",
   "wrongPath",
   "wrongId",
+  "wrongModule",
+  "missingId",
   "wrongTitle",
 ]) {
   test(`错误或不匹配时拒绝交付：${mode}`, () =>
@@ -229,7 +259,7 @@ test("项目无此接口则不查文档站", () =>
       resolveDocsLink(config, { ...args, method: "POST" }),
       /不存在/,
     );
-    assert.equal(hits.length, 1);
+    assert.equal(hits.length, 2);
   }));
 test("站点选择校验阻止跨项目或凭据 URL", () =>
   fixture("normal", async (config) => {
@@ -297,6 +327,11 @@ test("CLI 输出及失败退出码", () =>
       return { code, stdout, stderr };
     }
     assert.match((await run(["-h"])).stdout, /site-url/);
+    const duplicate = await run(["--module-id=42", "--module-id=300368"]);
+    assert.match(duplicate.stderr, /重复/);
+    const other = await run(["--module-id=42", "--path=/users/{id}"]);
+    assert.equal(JSON.parse(other.stdout).status, "unpublished");
+    assert.equal(JSON.parse(other.stdout).moduleId, "42");
     const ok = await run(["--path=/users/{id}"]);
     assert.equal(ok.code, 0);
     assert.equal(JSON.parse(ok.stdout).status, "verified");
@@ -325,6 +360,27 @@ test("CLI 在接口尚未发布时不返回可交付链接", () =>
     });
     assert.equal(await new Promise((resolve) => child.on("close", resolve)), 1);
     const result = JSON.parse(stdout);
+    assert.equal(result.status, "unpublished");
+    assert.equal(result.url, undefined);
+  }));
+
+test("同名接口按所选模块导出的 ID 匹配发布目录", () =>
+  fixture("samePath", async (config) => {
+    const result = await resolveDocsLink(config, { ...args, moduleId: "42" });
+    assert.equal(result.moduleId, "42");
+    assert.equal(result.endpointId, "889");
+    assert.equal(result.url, config.baseUrl + "/another");
+    assert.equal((await resolveDocsLink(config, args)).endpointId, "888");
+  }));
+
+test("另一模块的同名接口不能当作已发布", () =>
+  fixture("normal", async (config, hits) => {
+    await assert.rejects(
+      resolveDocsLink(config, { ...args, moduleId: "99" }),
+      /可用模块/,
+    );
+    assert.equal(hits.length, 1);
+    const result = await resolveDocsLink(config, { ...args, moduleId: "42" });
     assert.equal(result.status, "unpublished");
     assert.equal(result.url, undefined);
   }));

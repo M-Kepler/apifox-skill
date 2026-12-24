@@ -1,6 +1,10 @@
 // 私有部署可能只保留首个响应媒体类型，却把末尾 schema 合并到其中。
 import { isDeepStrictEqual as equal } from "node:util";
-import { getProjectEndpoint, updateProjectEndpoint } from "./apifox.mjs";
+import {
+  exportedEndpointId,
+  getProjectEndpoint,
+  updateProjectEndpoint,
+} from "./apifox.mjs";
 
 /** 只识别已实测的合并形态，未知的字段或 schema 差异继续交给完整回读拒绝。 */
 export function planMultiContent(expected, actual, projectId, method, url) {
@@ -24,12 +28,9 @@ export function planMultiContent(expected, actual, projectId, method, url) {
     responses.push({ code, content: structuredClone(response.content) });
   }
   if (!responses.length) return;
-  const match = /\/project\/(\d+)\/apis\/api-(\d+)-run$/.exec(
-    actual["x-run-in-apifox"] ?? "",
-  );
-  if (!match || match[1] !== String(projectId))
-    throw new Error("多媒体响应回读缺少同项目接口 ID");
-  return { method, url, endpointId: match[2], responses };
+  const endpointId = exportedEndpointId(actual, projectId);
+  if (!endpointId) throw new Error("多媒体响应回读缺少同项目接口 ID");
+  return { method, url, endpointId, responses };
 }
 
 /** 原生模型 ID 只从当前响应的引用取得，不按名称猜测或展开公共模型。 */
@@ -94,6 +95,7 @@ export async function repairMultiContent(connection, plan, operation, save) {
   if (
     String(before?.id) !== plan.endpointId ||
     String(before.projectId) !== String(connection.projectId) ||
+    String(before.moduleId) !== connection.moduleId ||
     before.method?.toLowerCase() !== plan.method ||
     before.path !== plan.url ||
     (before.description ?? "") !== (operation.description ?? "")

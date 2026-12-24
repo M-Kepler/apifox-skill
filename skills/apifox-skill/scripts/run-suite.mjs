@@ -7,20 +7,24 @@ import { readConfig, SKILL_ROOT } from "./lib/config.mjs";
 import {
   exportProjectOpenAPI,
   listProjectEnvironments,
+  resolveProjectModule,
 } from "./lib/apifox.mjs";
 import { runSuite } from "./lib/suite.mjs";
 
 // 参数不接收请求正文或令牌，避免进入命令历史。
 const help = [
-  "node scripts/run-suite.mjs --plan plan.json --environment dev [--project-id 123] [--out DIR]",
+  "node scripts/run-suite.mjs --plan plan.json --environment dev [--project-id 123] [--module-id ID] [--server-id ID] [--out DIR]",
   "  --plan          按序执行的 JSON 计划，格式见 docs/api-testing.md",
   "  --environment   唯一环境名称或 ID",
   "  --project-id    默认读取 APIFOX_PROJECT_ID",
+  "  --module-id     纯数字 ID，不可为空；省略时使用默认模块，未知 ID 会列出可用模块",
+  "  --server-id     地址冲突时指定 default 或当前模块 ID，仅使用所选环境已配置的地址",
   "  --out           证据父目录，默认使用技能目录下 .output",
-  "  --preview       读取项目和环境，仅预检计划，不发送业务请求，不生成执行证据",
+  "  --preview       读取模块清单、所选模块文档和环境，仅预检计划，不发送业务请求，不生成执行证据",
   "  --allow-write   仅限含写请求的计划。确认后与 --preview-id 同用，不能带 --preview",
-  "  --preview-id    必须与当前项目、环境、契约和计划匹配",
+  "  --preview-id    必须与当前项目、模块、环境、服务、契约和计划匹配",
   "  -h, --help      显示帮助",
+  "每份计划使用一个模块和一个服务，预览及执行结果均返回 moduleId 和 serverId。",
   "只读计划默认执行，含写请求默认整批预览。preview 和 passed 退出码为 0。",
   "failed 和 blocked 退出码为 1，仍返回 evidenceFile。预检错误也返回 1，但无测试报告。",
 ].join("\n");
@@ -35,6 +39,8 @@ async function main() {
         plan: { type: "string" },
         environment: { type: "string" },
         "project-id": { type: "string" },
+        "module-id": { type: "string" },
+        "server-id": { type: "string" },
         out: { type: "string" },
         preview: { type: "boolean" },
         "allow-write": { type: "boolean" },
@@ -78,8 +84,12 @@ async function main() {
     );
   }
   const config = readConfig({ projectId: args["project-id"] });
+  const { module } = await resolveProjectModule({
+    ...config,
+    moduleId: args["module-id"],
+  });
   const [spec, environments] = await Promise.all([
-    exportProjectOpenAPI(config),
+    exportProjectOpenAPI({ ...config, moduleId: module.id }),
     listProjectEnvironments(config),
   ]).catch(() => {
     throw new Error("Could not load project or environments");
@@ -87,6 +97,8 @@ async function main() {
   const result = await runSuite({
     plan,
     config,
+    moduleId: module.id,
+    serverId: args["server-id"],
     spec,
     environments,
     environmentName: args.environment,

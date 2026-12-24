@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { SKILL_ROOT, envValue } from "./config.mjs";
-import { exportProjectOpenAPI, importProjectOpenAPI } from "./apifox.mjs";
+import {
+  exportProjectOpenAPI,
+  getProjectCommonHeaders,
+  importProjectOpenAPI,
+  resolveProjectModule,
+} from "./apifox.mjs";
 import { planMultiContent, repairMultiContent } from "./multicontent.mjs";
 
 import {
@@ -204,6 +209,50 @@ function sharedHeaders(before) {
   return candidates;
 }
 
+// 空模块或只有一个接口时，不能从导出推断公共头。仅遇到新增请求头才查询项目配置。
+async function verifiedHeaders(before, after, spec, connection) {
+  if (operations(before).length >= 2) return sharedHeaders(before);
+  const extra = Object.entries(spec.paths).some(([url, item]) =>
+    Object.entries(item).some(
+      ([method, op]) =>
+        METHODS.has(method) &&
+        after.paths?.[url]?.[method]?.parameters?.some(
+          (p) =>
+            p.in === "header" &&
+            !op.parameters?.some((q) => q.in === "header" && q.name === p.name),
+        ),
+    ),
+  );
+  if (!extra) return [];
+  let headers;
+  try {
+    headers = await getProjectCommonHeaders(connection);
+  } catch (error) {
+    throw new Error(`回读验证失败：无法确认继承请求头，${error.message}`);
+  }
+  // 只允许实测过的可选、默认启用、同名唯一的字符串头。保留完整 schema 与默认值比较。
+  return headers
+    .filter(
+      (h) =>
+        h.defaultEnable === true &&
+        (h.required === undefined || h.required === false) &&
+        h.type === "string" &&
+        h.schema?.type === "string" &&
+        typeof h.name === "string" &&
+        h.name &&
+        typeof h.defaultValue === "string" &&
+        h.defaultValue === h.schema.default &&
+        headers.filter((p) => p.name === h.name).length === 1,
+    )
+    .map((h) => ({
+      in: "header",
+      name: h.name,
+      description: h.description ?? "",
+      example: h.defaultValue,
+      schema: h.schema,
+    }));
+}
+
 /** 仅规范化目标 operation 的已知默认值；非目标内容仍逐字比较。 */
 function normalizeOperation(operation, allowEmptySecurity) {
   const copy = canonical(structuredClone(operation));
@@ -268,10 +317,10 @@ function verifyOperation(
 }
 
 /** 目标接口允许已证实的默认值差异，其余 operation、path 字段严格不变。 */
-function verifyPaths(before, after, spec) {
+function verifyPaths(before, after, spec, headers) {
   const expected = structuredClone(before.paths ?? {});
   const actual = structuredClone(after.paths ?? {});
-  const common = sharedHeaders(before).map((header) => canonical(header));
+  const common = headers.map((header) => canonical(header));
   for (const [url, item] of Object.entries(spec.paths ?? {})) {
     expected[url] = { ...expected[url], ...item };
     for (const [method, operation] of Object.entries(item)) {
@@ -297,7 +346,7 @@ function verifyPaths(before, after, spec) {
 }
 
 /** 校验回读结果的模型集合、目标内容及所有不在写入范围内的字段。 */
-function verifyReadback(before, after, spec, includeEndpoints) {
+function verifyReadback(before, after, spec, headers) {
   const wanted = spec.components.schemas;
   const schemas = after.components?.schemas ?? {};
   const expectedNames = [
@@ -318,11 +367,11 @@ function verifyReadback(before, after, spec, includeEndpoints) {
     if (!Object.hasOwn(wanted, name) && !equal(schemas[name], value))
       throw new Error(`回读验证失败：非目标模型 ${name} 发生变更`);
   }
-  if (!includeEndpoints) {
+  if (headers === undefined) {
     if (!equal(before.paths, after.paths))
       throw new Error("回读验证失败：非目标接口发生变更");
   } else {
-    verifyPaths(before, after, spec);
+    verifyPaths(before, after, spec, headers);
   }
   const rest = (value) => {
     const copy = structuredClone(value);
@@ -355,7 +404,7 @@ function alignNullable(schema, exported) {
   alignNullable(schema.items, exported.items);
 }
 
-// 先校验整个项目，再定点补写，避免请求结构或其它资源已发生变化时继续修改。
+// 先校验整个模块，再定点补写，避免请求结构或其它资源已发生变化时继续修改。
 async function verifyEndpointImport(
   before,
   after,
@@ -364,6 +413,7 @@ async function verifyEndpointImport(
   save,
   read,
 ) {
+  const headers = await verifiedHeaders(before, after, spec, connection);
   const projected = structuredClone(spec);
   const plans = [];
   const mediaPlans = [];
@@ -401,7 +451,7 @@ async function verifyEndpointImport(
     }
   }
   if (!plans.length && !mediaPlans.length) {
-    verifyReadback(before, after, projected, true);
+    verifyReadback(before, after, projected, headers);
     return { multipart: [], multiContent: [] };
   }
   const initial = structuredClone(after);
@@ -416,7 +466,7 @@ async function verifyEndpointImport(
       delete operation.requestBody.content["multipart/form-data"].schema
         .properties[name].example;
   }
-  verifyReadback(before, initial, projected, true);
+  verifyReadback(before, initial, projected, headers);
   if (mediaPlans.length) {
     save("multicontent-plan.json", mediaPlans);
     if (!equal(after, await read())) throw new Error("多媒体修复前项目已变更");
@@ -436,7 +486,7 @@ async function verifyEndpointImport(
   }
   const final = await read();
   save("after.json", final);
-  verifyReadback(before, final, projected, true);
+  verifyReadback(before, final, projected, headers);
   return {
     multipart: plans.map(({ method, url, omitted }) => ({
       method,
@@ -457,6 +507,7 @@ async function verifyEndpointImport(
 /** 每次调用生成独立目录，失败时不清理，便于检查实际写入状态。 */
 export async function syncProjectOpenAPI({
   projectId,
+  moduleId,
   token,
   baseUrl,
   spec: source,
@@ -471,6 +522,19 @@ export async function syncProjectOpenAPI({
   if (schemaBehavior !== "OVERWRITE_EXISTING")
     throw new Error("模型覆盖方式仅支持 OVERWRITE_EXISTING");
   const spec = prepareSpec(source, schemaNames, includeEndpoints);
+  const { module } = await resolveProjectModule({
+    projectId,
+    token,
+    baseUrl,
+    moduleId,
+  });
+  moduleId = module.id;
+  if (
+    !Number.isSafeInteger(Number(moduleId)) ||
+    String(Number(moduleId)) !== moduleId
+  )
+    throw new Error("导入要求模块 ID 能精确表示为安全整数");
+  const connection = { projectId, moduleId, token, baseUrl };
   const root =
     workDir ||
     envValue("APIFOX_WORK_DIR") ||
@@ -485,7 +549,7 @@ export async function syncProjectOpenAPI({
       `${JSON.stringify(data, null, 2).replaceAll(token, "[REDACTED]")}\n`,
       { mode: 0o600 },
     );
-  const read = () => exportProjectOpenAPI({ projectId, token, baseUrl });
+  const read = () => exportProjectOpenAPI(connection);
   let importStarted = false;
   try {
     const before = await read();
@@ -497,6 +561,7 @@ export async function syncProjectOpenAPI({
     }
     save("input.json", spec);
     const plan = {
+      moduleId,
       schemas: changes(
         spec.components.schemas,
         before.components?.schemas ?? {},
@@ -508,17 +573,32 @@ export async function syncProjectOpenAPI({
       ),
     };
     save("plan.json", plan);
-    const baseline = { projectId, baseUrl, before, spec, includeEndpoints };
+    const baseline = {
+      projectId,
+      moduleId,
+      baseUrl,
+      before,
+      spec,
+      includeEndpoints,
+    };
     if (!allowWrite) {
       const after = projectAfterImport(before, spec);
       const preview = savePreview(dir, token, baseline, after);
-      return { status: "preview", workDir: dir, projectId, plan, ...preview };
+      return {
+        status: "preview",
+        workDir: dir,
+        projectId,
+        moduleId,
+        plan,
+        ...preview,
+      };
     }
     checkPreview(previewId, baseline);
     // 写入前重新读取，避免覆盖准备期间其他人的编辑；不自动重试写请求。
     if (!equal(before, await read()))
       throw new Error("写入前检测到远端变更，请重新预览");
     const options = {
+      moduleId: Number(moduleId),
       endpointOverwriteBehavior: includeEndpoints
         ? "OVERWRITE_EXISTING"
         : "KEEP_EXISTING",
@@ -565,15 +645,16 @@ export async function syncProjectOpenAPI({
         before,
         after,
         spec,
-        { projectId, token, baseUrl },
+        connection,
         save,
         read,
       );
-    else verifyReadback(before, after, spec, false);
+    else verifyReadback(before, after, spec);
     const report = {
       status: "verified",
       workDir: dir,
       projectId,
+      moduleId,
       plan,
       counters,
       ...(repairs.multipart.length ? { multipart: repairs.multipart } : {}),
@@ -596,6 +677,7 @@ export async function syncProjectOpenAPI({
       }
     }
     save("error.json", {
+      moduleId,
       message: error.message.replaceAll(token, "[REDACTED]"),
     });
     throw new Error(

@@ -154,6 +154,16 @@ async function endpointRequest(
   return result;
 }
 
+/** 运行链接只提供资源身份，不能用作发布页链接。 */
+export function exportedEndpointId(operation, projectId) {
+  const link = operation?.["x-run-in-apifox"];
+  if (link === undefined) return undefined;
+  const match = /\/project\/(\d+)\/apis\/api-(\d+)-run$/.exec(link);
+  if (!match || match[1] !== String(projectId))
+    throw new Error("导出缺少同项目接口 ID 或运行链接无效");
+  return match[2];
+}
+
 export function getProjectEndpoint(options) {
   return endpointRequest(options, "GET");
 }
@@ -205,9 +215,116 @@ export async function getProject({
 }
 
 /**
+ * GET /api/v1/projects/{projectId}/modules
+ *
+ * 项目按模块划分接口与数据模型；不带 moduleId 导出只包含默认模块。
+ */
+export async function listModules({
+  projectId,
+  token,
+  baseUrl = defaultBaseUrl(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}) {
+  if (!/^\d+$/.test(String(projectId)))
+    throw new Error("projectId 必须是纯数字");
+  const res = await fetchWithTimeout(
+    new URL(`/api/v1/projects/${projectId}/modules`, baseUrl),
+    {
+      redirect: "manual",
+      headers: { ...authHeaders(token), "X-Project-Id": String(projectId) },
+      timeoutMs,
+    },
+  );
+  if (!res.ok) throw new Error(`读取项目模块失败：HTTP ${res.status}`);
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error("项目模块响应不是 JSON");
+  const result = await res.json();
+  if (result.success !== true || !Array.isArray(result.data))
+    throw new Error("项目模块响应格式无效");
+  return result.data.map((module) => {
+    const id = String(module?.id ?? "");
+    if (!/^\d+$/.test(id)) throw new Error("项目模块缺少有效 ID");
+    return {
+      id,
+      name: String(module.name ?? ""),
+      type: String(module.type ?? ""),
+    };
+  });
+}
+
+/** 只读项目公共请求头，供接口较少的模块核实自动继承项。 */
+export async function getProjectCommonHeaders({
+  projectId,
+  token,
+  baseUrl = defaultBaseUrl(),
+}) {
+  const res = await fetchWithTimeout(
+    new URL(`/api/v1/projects/${projectId}/common-parameters`, baseUrl),
+    {
+      redirect: "manual",
+      headers: { ...authHeaders(token), "X-Project-Id": String(projectId) },
+    },
+  );
+  if (!res.ok) throw new Error(`读取公共参数失败：HTTP ${res.status}`);
+  if (!res.headers.get("content-type")?.includes("application/json"))
+    throw new Error("公共参数响应不是 JSON");
+  const { success, data } = await res.json();
+  if (
+    success !== true ||
+    String(data?.projectId) !== String(projectId) ||
+    !Array.isArray(data?.parameters?.header)
+  )
+    throw new Error("公共参数项目或响应格式不符");
+  return data.parameters.header;
+}
+
+/** 仅省略参数时使用 DEFAULT，显式空值通常来自未加载的环境变量。 */
+export function parseModuleId(value) {
+  if (value === undefined) return undefined;
+  const id = String(value).trim();
+  if (!id) throw new Error("--module-id 缺少值");
+  if (!/^\d+$/.test(id)) throw new Error("模块 ID 必须是纯数字");
+  return id;
+}
+
+export function formatModules(modules) {
+  return modules.map((m) => `${m.id} ${m.name}(${m.type})`).join("、") || "(无)";
+}
+
+/** 在线查询与离线缓存共用同一套模块选择规则。 */
+export function pickModule(modules, moduleId) {
+  const wanted = parseModuleId(moduleId);
+  if (wanted !== undefined) {
+    const found = modules.find((m) => String(m.id) === wanted);
+    if (!found)
+      throw new Error(`模块 ${wanted} 不存在。可用模块：${formatModules(modules)}`);
+    return found;
+  }
+  const fallback = modules.find((m) => m.type === "DEFAULT");
+  if (!fallback)
+    throw new Error(`项目没有默认模块，请用 --module-id 指定。可用模块：${formatModules(modules)}`);
+  return fallback;
+}
+
+/** 实时读取项目模块并定位目标模块，返回所选模块与完整列表。 */
+export async function resolveProjectModule({
+  projectId,
+  token,
+  baseUrl,
+  timeoutMs,
+  moduleId,
+}) {
+  const wanted = parseModuleId(moduleId);
+  const modules = await listModules({ projectId, token, baseUrl, timeoutMs });
+  return { module: pickModule(modules, wanted), modules };
+}
+
+/**
  * POST /api/v1/projects/{projectId}/export-openapi
  *
- * @param {{ projectId: string, token: string, baseUrl?: string, timeoutMs?: number }} opts
+ * 不传 moduleId 时服务端只导出默认模块；传 moduleId 按模块导出。
+ *
+ * @param {{ projectId: string, token: string, baseUrl?: string, timeoutMs?: number, moduleId?: string }} opts
  * @returns {Promise<object>}
  */
 export async function exportProjectOpenAPI({
@@ -215,13 +332,20 @@ export async function exportProjectOpenAPI({
   token,
   baseUrl = defaultBaseUrl(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  moduleId,
 }) {
+  const wantedModule = parseModuleId(moduleId);
+  const body = { scope: { type: "ALL" } };
+  if (wantedModule !== undefined) {
+    const numericId = Number(wantedModule);
+    body.moduleId = Number.isSafeInteger(numericId) ? numericId : wantedModule;
+  }
   const url = new URL(`/api/v1/projects/${projectId}/export-openapi`, baseUrl);
   const res = await fetchWithTimeout(url, {
     method: "POST",
     redirect: "manual",
     headers: authHeaders(token),
-    body: JSON.stringify({ scope: { type: "ALL" } }),
+    body: JSON.stringify(body),
     timeoutMs,
   });
 

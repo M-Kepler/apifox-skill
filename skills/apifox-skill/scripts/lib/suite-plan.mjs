@@ -194,6 +194,8 @@ export function compilePlan(plan, context, { projectId, baseUrl }) {
       JSON.stringify([
         baseUrl,
         projectId,
+        context.moduleId,
+        context.serverId,
         context.environments,
         context.spec,
         plan,

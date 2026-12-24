@@ -35,6 +35,7 @@ async function fixture(run, mode = "normal") {
     detail: {
       id: 456,
       projectId: 123,
+      moduleId: 300368,
       method: "post",
       path: "/old",
       folderId: 9,
@@ -42,6 +43,7 @@ async function fixture(run, mode = "normal") {
     gets: 0,
     deletes: 0,
     exports: 0,
+    exportModules: [],
     unexpected: 0,
   };
   if (["single", "emptyPath"].includes(mode))
@@ -49,11 +51,26 @@ async function fixture(run, mode = "normal") {
   if (mode === "missing") delete state.spec.paths["/old"].post;
   if (mode === "redaction") state.detail.description = "afs-test-secret";
   if (mode === "identity") state.detail.path = "/unexpected";
+  if (mode === "wrongModule") state.detail.moduleId = 42;
+  if (mode === "missingModule") delete state.detail.moduleId;
+  if (mode === "samePath")
+    state.spec.paths["/old"].post["x-run-in-apifox"] =
+      "http://example/web/project/123/apis/api-457-run";
   if (mode === "project") state.detail.projectId = 999;
   if (mode === "id") state.detail.id = 999;
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/projects/123/modules") {
+      res.end(JSON.stringify({ success: true, data: [
+        { id: 42, name: "Other", type: "MODULE" },
+        { id: 300368, name: "Default", type: "DEFAULT" },
+      ] }));
+      return;
+    }
     if (req.url === "/api/v1/projects/123/export-openapi") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      state.exportModules.push(JSON.parse(body).moduleId);
       state.exports++;
       if (mode === "projectConcurrent" && state.exports === 2)
         state.spec.info.title = "Changed";
@@ -71,6 +88,7 @@ async function fixture(run, mode = "normal") {
       assert.equal(req.headers.authorization, "Bearer afs-test-secret");
       if (req.method === "GET") {
         state.gets++;
+        if (mode === "moved" && state.gets === 2) state.detail.moduleId = 42;
         if (mode === "concurrent" && state.gets === 2)
           state.detail.summary = "Changed";
         if (mode === "getFailure") {
@@ -251,6 +269,10 @@ for (const mode of ["normal", "single", "emptyPath"]) {
 for (const mode of [
   "missing",
   "identity",
+  "wrongModule",
+  "missingModule",
+  "samePath",
+  "moved",
   "project",
   "id",
   "getFailure",
@@ -360,6 +382,10 @@ test("CLI help works without credentials and rejects unknown flags", async () =>
   assert.equal(help.code, 0, help.stderr);
   assert.match(help.stdout, /--allow-write/);
   assert.match(help.stdout, /--preview-id/);
+  assert.match(help.stdout, /--module-id/);
+  const duplicate = await cli(["--module-id=42", "--module-id=300368"]);
+  assert.equal(duplicate.code, 1);
+  assert.match(duplicate.stderr, /重复/);
   const bad = await cli(["--surprise"]);
   assert.notEqual(bad.code, 0);
   assert.match(bad.stderr, /未知参数/);
@@ -367,7 +393,9 @@ test("CLI help works without credentials and rejects unknown flags", async () =>
 for (const allowWrite of [false, true]) {
   test(`CLI reads credentials from env and requires explicit write flag: ${allowWrite}`, () =>
     fixture(async (options, state) => {
+      state.detail.moduleId = 42;
       const args = [
+        "--module-id=42",
         "--endpoint-id=456",
         "--expected-method=post",
         "--expected-path=/old",
@@ -385,6 +413,7 @@ for (const allowWrite of [false, true]) {
         JSON.parse(result.stdout).status,
         allowWrite ? "verified" : "preview",
       );
+      assert.equal(JSON.parse(result.stdout).moduleId, "42");
       assert.equal(state.deletes, allowWrite ? 1 : 0);
     }));
 }
@@ -449,4 +478,24 @@ test("CLI falls back to skill .env credentials", () =>
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).status, "preview");
     assert.equal(state.deletes, 0);
+  }));
+
+test("non-default deletion scopes all exports to the verified module", () =>
+  fixture(async (options, state) => {
+    state.detail.moduleId = 42;
+    const target = { ...options, moduleId: "42" };
+    const preview = await remove(target);
+    assert.equal(preview.plan.moduleId, "42");
+    assert.match(readFileSync(preview.previewFile, "utf8"), /模块 42/);
+    const result = await remove({ ...target, previewId: preview.previewId, allowWrite: true });
+    assert.equal(result.status, "verified");
+    assert.equal(result.moduleId, "42");
+    assert.equal(state.deletes, 1);
+    assert.deepEqual(state.exportModules, [42, 42, 42, 42]);
+  }));
+
+test("unknown module prevents even a native lookup before deletion", () =>
+  fixture(async (options, state) => {
+    await assert.rejects(remove({ ...options, moduleId: "999", allowWrite: true }), /可用模块/);
+    assert.equal(state.gets + state.deletes + state.exports, 0);
   }));

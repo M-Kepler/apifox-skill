@@ -13,6 +13,21 @@ export function selectEnvironment(environments, name) {
   return matches[0];
 }
 
+// baseUrls 的键是服务 ID，和模块 ID 同名也不能直接推断继承关系。
+export function selectServer(environment, moduleId, serverId) {
+  const fallback = environment.baseUrls?.default || environment.baseUrl;
+  const scoped = moduleId && environment.baseUrls?.[moduleId];
+  if (serverId === undefined && scoped && fallback && scoped !== fallback) {
+    throw new Error(
+      `模块 ${moduleId} 与默认服务地址不同，请核对后指定 --server-id=default 或 --server-id=${moduleId}`,
+    );
+  }
+  const id = serverId ?? (fallback ? "default" : moduleId);
+  if (id === "default" && fallback) return { id, baseUrl: fallback };
+  if (id === moduleId && scoped) return { id, baseUrl: scoped };
+  throw new Error("所选环境没有可用的请求地址，请核对 --server-id 和环境配置");
+}
+
 // 预览门禁和传输层共用同一组只读方法。
 export function isWrite(method) {
   return !READ_ONLY_METHODS.has(method.toLowerCase());
@@ -79,6 +94,8 @@ export function prepareRequest({
   spec,
   environments,
   environmentName,
+  moduleId,
+  serverId,
   method,
   path,
   pathParams = [],
@@ -101,8 +118,8 @@ export function prepareRequest({
     throw new Error(`文档中不存在 ${method.toUpperCase()} ${path}`);
 
   const environment = selectEnvironment(environments, environmentName);
-  const baseUrl = environment.baseUrls?.default || environment.baseUrl;
-  if (!baseUrl) throw new Error(`环境 ${environment.name} 没有默认请求地址`);
+  const server = selectServer(environment, moduleId, serverId);
+  const { baseUrl } = server;
   const base = new URL(baseUrl);
   if (!["http:", "https:"].includes(base.protocol))
     throw new Error("环境请求地址必须使用 http(s)");
@@ -139,6 +156,8 @@ export function prepareRequest({
 
   return {
     environment: environment.name,
+    moduleId,
+    serverId: server.id,
     method: normalizedMethod.toUpperCase(),
     path,
     url,
@@ -147,9 +166,9 @@ export function prepareRequest({
   };
 }
 
-/** 独立保留传输摘要，单次调用仍沿用原有输出结构。 */
+/** 单次调用结果包含所选 moduleId 和 serverId，批量执行另存传输摘要。 */
 export async function sendRequest(
-  { environment, method, path, url, headers, body },
+  { environment, moduleId, serverId, method, path, url, headers, body },
   timeoutMs = 20_000,
 ) {
   const started = Date.now();
@@ -184,6 +203,8 @@ export async function sendRequest(
   }
   const result = {
     environment,
+    moduleId,
+    serverId,
     method,
     path,
     status: response.status,

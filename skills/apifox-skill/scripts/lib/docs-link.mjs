@@ -1,4 +1,9 @@
-import { exportProjectOpenAPI, listProjectDocsSites } from "./apifox.mjs";
+import {
+  exportedEndpointId,
+  exportProjectOpenAPI,
+  listProjectDocsSites,
+  resolveProjectModule,
+} from "./apifox.mjs";
 
 /** 解码站点 SSR 的索引数据，不执行页面脚本。仅接受已识别的数据布局。 */
 export function readDocsState(html) {
@@ -136,7 +141,7 @@ function findEntries(tree, method, path) {
 /** 项目导出确认身份，站点目录提供原始链接，目标正文完成第二次核验。 */
 export async function resolveDocsLink(
   config,
-  { method, path, siteId, siteUrl } = {},
+  { method, path, siteId, siteUrl, moduleId = config.moduleId } = {},
 ) {
   method = String(method || "GET").toUpperCase();
   if (
@@ -156,9 +161,12 @@ export async function resolveDocsLink(
     throw new Error("--path 必须是无查询参数的 OpenAPI 路径");
   if (siteId && !/^\d+$/.test(siteId))
     throw new Error("--site-id 必须是纯数字");
-  const spec = await exportProjectOpenAPI(config);
-  if (!spec.paths?.[path]?.[method.toLowerCase()])
-    throw new Error("目标 Method + Path 不存在于该项目");
+  const { module } = await resolveProjectModule({ ...config, moduleId });
+  moduleId = module.id;
+  const spec = await exportProjectOpenAPI({ ...config, moduleId });
+  const operation = spec.paths?.[path]?.[method.toLowerCase()];
+  if (!operation) throw new Error("目标 Method + Path 不存在于该模块");
+  const exportedId = exportedEndpointId(operation, config.projectId);
   const allSites = await listProjectDocsSites(config);
   if (
     allSites.some(
@@ -170,7 +178,7 @@ export async function resolveDocsLink(
   const sites = siteId
     ? available.filter((site) => site.id === siteId)
     : available;
-  const result = { projectId: config.projectId, method, path };
+  const result = { projectId: config.projectId, moduleId, method, path };
   if (sites.length === 0)
     return {
       status: "unpublished",
@@ -194,17 +202,22 @@ export async function resolveDocsLink(
   );
   if (!site) throw new Error("文档入口不属于已选项目的已发布站点");
   assertSite(index.state, config.projectId, site.id);
-  const entries = findEntries(index.state.sidebarTree, method, path);
+  const candidates = findEntries(index.state.sidebarTree, method, path);
+  const entries = exportedId
+    ? candidates.filter((entry) => String(entry.id) === exportedId)
+    : candidates;
   if (entries.length === 0)
     return {
       status: "unpublished",
       ...result,
       siteId: site.id,
-      reason: "项目已有接口，但发布目录中未找到对应条目",
+      reason: "所选模块已有接口，但发布目录中未找到对应接口 ID",
     };
   if (entries.length > 1)
     throw new Error("发布目录中存在多个匹配条目，请指定目标版本的 --site-url");
   const entry = entries[0];
+  const endpointId = String(entry.id);
+  if (!/^\d+$/.test(endpointId)) throw new Error("发布目录缺少有效接口 ID");
   const target = pageURL(entry.to, root);
   if (target.origin !== root.origin)
     throw new Error("目录条目跳转到其他域名，请核对发布入口");
@@ -214,21 +227,24 @@ export async function resolveDocsLink(
   assertSite(page.state, config.projectId, site.id);
   const resource = page.state.resourceData;
   const data = resource?.data;
+  if (!exportedId && data?.moduleId == null)
+    throw new Error("导出缺少接口 ID 且发布页缺少模块 ID，无法确认归属");
   if (
     resource?.type !== "apiDetail" ||
     String(data?.projectId) !== config.projectId ||
-    String(data?.id) !== String(entry.id) ||
+    String(data?.id) !== endpointId ||
+    (data.moduleId != null && String(data.moduleId) !== moduleId) ||
     data?.method?.toUpperCase() !== method ||
     data?.path !== path ||
     !data?.name ||
     !page.title.includes(data.name)
   )
-    throw new Error("文档页标题、接口 ID 或 Method + Path 核验失败");
+    throw new Error("文档页标题、模块、接口 ID 或 Method + Path 核验失败");
   return {
     status: "verified",
     ...result,
     siteId: site.id,
-    endpointId: String(entry.id),
+    endpointId,
     title: page.title,
     url: target.href,
   };

@@ -45,6 +45,18 @@ async function fixture(run, mode = {}) {
   let native;
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/projects/123/modules") {
+      res.end(
+        JSON.stringify({
+          success: true,
+          data: [
+            { id: 42, name: "Other", type: "MODULE" },
+            { id: 300368, name: "Default", type: "DEFAULT" },
+          ],
+        }),
+      );
+      return;
+    }
     if (req.url.endsWith("/export-openapi")) {
       state.exports++;
       mode.beforeExport?.(state);
@@ -68,6 +80,7 @@ async function fixture(run, mode = {}) {
       native = {
         id: 456,
         projectId: 123,
+        moduleId: 300368,
         method: "get",
         path: "/content",
         description: op.description,
@@ -233,6 +246,11 @@ for (const [name, mode] of Object.entries({
       s.paths["/content"].get.responses[200].content["image/jpeg"].schema = {
         type: "integer",
       };
+    },
+  },
+  "foreign module": {
+    native: (n) => {
+      n.moduleId = 42;
     },
   },
   "foreign endpoint": {

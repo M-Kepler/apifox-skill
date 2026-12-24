@@ -6,6 +6,7 @@ function parseArgs(argv) {
   const args = {};
   const keys = {
     "--project-id": "projectId",
+    "--module-id": "moduleId",
     "--method": "method",
     "--path": "path",
     "--site-id": "siteId",
@@ -36,13 +37,15 @@ Usage:
 
 Options:
   --project-id     项目 ID，默认 APIFOX_PROJECT_ID
+  --module-id      纯数字模块 ID，省略时选择 DEFAULT，未知 ID 列出可用模块
   --method         HTTP 方法，默认 GET
   --path           OpenAPI 路径，必填；不带查询参数
   --site-id        多个已发布站点时选择站点 ID
   --site-url       站点或版本入口的完整 URL，用于自定义域名或其他部署
   -h, --help       显示帮助
 
-按项目查已发布站点，按 Method + Path 取目录原始链接，再核验目标正文及标题。
+先在所选模块的导出中查找 Method + Path，按接口 ID 核对发布目录；缺少运行链接时核对唯一候选页的模块 ID。
+再按项目查已发布站点，取目录原始链接并核验目标正文及标题。
 仅 status=verified 可作为交付链接。站点未发布返回 unpublished；
 多个站点返回 site_selection_required；其他核验错误非零退出。
 文档访问不发送 APIFOX_API_KEY；访问受限时需另行取得站点访问方式。`);

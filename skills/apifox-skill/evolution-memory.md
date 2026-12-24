@@ -2,6 +2,27 @@
 
 ## 1. 进化日志
 
+### 2026-12-24 FEAT：模块选择扩展到定义导入、删除与发布页核验
+
+- 导入、删除、文档链接继承读取命令的 `--module-id` 规则。预览标识绑定模块，导入传 `options.moduleId`，删除与补写核对原生详情中的模块 ID，发布目录按所选模块导出的接口 ID 匹配。
+- 私有部署实测空模块首次导入会继承项目公共请求头。既有接口不足两个时，用 `common-parameters` 核实额外头，证据不足则停止。真实临时接口已删除，三个模块导出均恢复原状。修复后的导入校验用实际响应重放通过。
+
+### 2026-12-24 FEAT：按模块拉取与读取接口文档
+
+- **触发**：用户确认模块支持方案，在已有目录/标签筛选之上增加 Apifox 模块维度。
+- **依据**：私有部署实测 `GET /api/v1/projects/{id}/modules` 返回模块列表；`export-openapi` 请求体支持 `moduleId`，不传时只导出 `type=DEFAULT` 模块（345162 默认模块 46 条路径，非默认 300416 有 2 个接口）；未知 `moduleId` 返回 200 空文档，非数字 `moduleId` 回退默认模块，因此客户端必须先按模块列表校验。
+- **修改**：`lib/apifox.mjs` 新增 `listModules`、`pickModule`、`resolveProjectModule`，`exportProjectOpenAPI` 支持 `moduleId`；`lib/cache.mjs` 缓存改为 `projects/<项目>/modules/<模块>/`，新增 `modules.json` 读写、`resolveCachedModule`、`removeModuleCache`；`fetch-project`、`read-project`、`run-request`、`run-suite` 增加 `--module-id`，`fetch-project --modules` 实时列举、`read-project --modules` 离线列举。不传模块仍走默认模块；导入、删除的回读仍只针对默认模块。
+- **验证**：新增 `module.test.mjs` 3 项（导出请求体、模块列表解析、run-request/run-suite 传参）；更新 e2e、read-project、import 回归；`node --test scripts/test/*.test.mjs` 191 项与 `scripts/test/e2e.mjs` 通过。真实项目只读实测：345162 列 3 个模块、拉取 300416 得到 2 条路径/7 个模型、默认模块 46 条路径，`--refresh` 只刷新所选模块并保留其他模块缓存，未知 ID 返回非零并列出可用模块。
+- **边界**：旧版按项目存放的缓存不再读取，需要重新执行 fetch-project；模块参数只暴露在读取与调用入口，定义导入和删除暂不支持。
+
+### 2026-12-24 FEAT：按目录与标签筛选缓存文档
+
+- **触发**：用户询问是否支持指定模块，确认按方案 B 为读取命令增加目录/标签筛选。
+- **依据**：真实私有部署导出（345162、345133）的每个 operation 都带 `x-apifox-folder`，值为 `/` 分隔的完整层级（如 `阅读器/字体管理`）；`tags` 同时含完整路径标签与叶子标签。
+- **修改**：新增 `lib/filter.mjs` 纯函数过滤 paths；`read-project.mjs` 增加可重复的 `--folder`、`--tag`，同类多值取并集、两类同时指定取交集，父目录包含子目录；只保留命中方法、丢弃无命中路径，无命中时列出可用目录与标签并返回非零。`buildIndex` 导出并在方法条目补充 `folder`、`tags`，带筛选的索引由过滤后的文档生成。
+- **验证**：新增 `read-project.test.mjs` 10 项回归（层级、相似前缀、并集/交集、路径级回退、空值与缺值、CLI 输出与非零退出）；`node --test scripts/test/*.test.mjs` 186 项与 `scripts/test/e2e.mjs` 通过。本地缓存 345162 实测：`--folder=阅读器` 命中 9 条路径，`--folder=阅读器/字体管理` 的索引命中 5 条路径，错误目录返回可用目录与标签清单。
+- **边界**：未声明 `x-apifox-folder` 的接口在指定目录筛选时被排除；只做 `/` 层级前缀匹配，不做模糊匹配；旧缓存 `index.json` 需执行 `refresh-project.mjs` 后才有 `folder`/`tags`（带筛选的索引直接从缓存文档计算，不受旧格式影响）。
+
 ### 2026-12-04 FIX：保留同一响应的多种 Content-Type
 
 - **触发**：用户明确授权修复并指定源码目录；实际导入把图片与 JSON 错误响应错误合并，按 FIX 执行。

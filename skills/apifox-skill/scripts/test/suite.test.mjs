@@ -75,6 +75,10 @@ async function fixture(t) {
   };
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.url.endsWith("/modules")) {
+      res.end(JSON.stringify({ success: true, data: [{ id: 11, type: "DEFAULT" }] }));
+      return;
+    }
     if (req.url.endsWith("/export-openapi")) {
       meta.spec++;
       res.end(JSON.stringify(spec));

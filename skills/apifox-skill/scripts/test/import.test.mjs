@@ -64,6 +64,7 @@ async function fixture(run, mode = "normal") {
     spec: structuredClone(baseline),
     imports: 0,
     exports: 0,
+    exportModules: [],
     bodies: [],
     descriptionUpdates: [],
   };
@@ -71,7 +72,35 @@ async function fixture(run, mode = "normal") {
   if (typeof mode === "object") mode.before?.(state.spec);
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/v1/projects/123/modules") {
+      res.end(
+        JSON.stringify({
+          success: true,
+          data: [
+            { id: 42, name: "Other", type: "MODULE" },
+            { id: 300368, name: "Default", type: "DEFAULT" },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/api/v1/projects/123/common-parameters" && mode.common) {
+      assert.equal(req.method, "GET");
+      res.end(
+        JSON.stringify({
+          success: true,
+          data: {
+            projectId: mode.projectId ?? 123,
+            parameters: { header: mode.common },
+          },
+        }),
+      );
+      return;
+    }
     if (req.url.endsWith("/export-openapi")) {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      state.exportModules.push(JSON.parse(body).moduleId);
       state.exports++;
       if (mode === "concurrent" && state.exports === 2)
         state.spec.components.schemas.Other.enum = ["changed"];
@@ -95,6 +124,7 @@ async function fixture(run, mode = "normal") {
           data: {
             id: mode.nativeId ?? 456,
             projectId: 123,
+            moduleId: mode.nativeModule ?? 300368,
             method: "post",
             path: "/upload",
             description: op.description,
@@ -283,6 +313,7 @@ test("authorized schema-only import preserves endpoints and verifies refs", asyn
     const result = await sync({ ...options, allowWrite: true });
     assert.equal(result.status, "verified");
     assert.equal(state.imports, 1);
+    assert.equal(state.bodies[0].options.moduleId, 300368);
     assert.equal(state.bodies[0].options.deleteUnmatchedResources, false);
     assert.equal(
       state.bodies[0].options.endpointOverwriteBehavior,
@@ -486,6 +517,10 @@ test("CLI supports help and rejects unknown flags", async () => {
   assert.equal(help.code, 0);
   assert.match(help.stdout, /--work-dir/);
   assert.match(help.stdout, /--preview-id/);
+  assert.match(help.stdout, /--module-id/);
+  const duplicate = await cli(["--module-id=42", "--module-id=300368"]);
+  assert.equal(duplicate.code, 1);
+  assert.match(duplicate.stderr, /重复/);
   assert.notEqual(
     (await cli(["--input=a", "--open", "--allow-write"])).code,
     0,
@@ -500,7 +535,12 @@ test("CLI loads explicit environment credentials without a persistent config", a
     const input = path.join(options.workDir, "input.json");
     writeFileSync(input, JSON.stringify(source));
     const result = await cli(
-      ["--project-id=123", `--input=${input}`, `--work-dir=${options.workDir}`],
+      [
+        "--project-id=123",
+        "--module-id=42",
+        `--input=${input}`,
+        `--work-dir=${options.workDir}`,
+      ],
       {
         CLAUDE_SKILL_DIR: options.workDir,
         APIFOX_API_KEY: options.token,
@@ -510,6 +550,7 @@ test("CLI loads explicit environment credentials without a persistent config", a
     );
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).status, "preview");
+    assert.equal(JSON.parse(result.stdout).moduleId, "42");
     assert(existsSync(JSON.parse(result.stdout).previewFile));
     assert.equal(state.imports, 0);
   }));
@@ -619,6 +660,8 @@ test("fetch and config commands can start from existing environment credentials"
           "cache",
           "projects",
           "123",
+          "modules",
+          "300368",
           "original.json",
         ),
       ),
@@ -1342,3 +1385,100 @@ test("multipart restores a single missing named example", async () =>
       },
     },
   ));
+
+test("identical module snapshots cannot share an import confirmation", () =>
+  fixture(async (options, state) => {
+    const preview = await sync({ ...options, moduleId: "42" });
+    assert.equal(preview.plan.moduleId, "42");
+    assert.match(readFileSync(preview.previewFile, "utf8"), /模块 42/);
+    const write = {
+      ...options,
+      allowWrite: true,
+      previewId: preview.previewId,
+    };
+    await assert.rejects(sync(write), /重新预览/);
+    assert.equal(state.imports, 0);
+    const result = await sync({ ...write, moduleId: "42" });
+    assert.equal(result.moduleId, "42");
+    assert.equal(state.bodies[0].options.moduleId, 42);
+    assert.deepEqual(state.exportModules, [42, 300368, 42, 42, 42]);
+  }));
+
+test("invalid and unknown modules stop before export or import", () =>
+  fixture(async (options, state) => {
+    for (const moduleId of ["", "abc", "99"])
+      await assert.rejects(
+        sync({ ...options, moduleId, allowWrite: true }),
+        moduleId === "99" ? /可用模块.*42 Other/ : /缺少值|纯数字/,
+      );
+    assert.equal(state.exports + state.imports, 0);
+  }));
+
+test("multipart refuses a native endpoint in another module", () =>
+  fixture(
+    async (options, state) => {
+      await assert.rejects(sync(multipartOptions(options)), /身份/);
+      assert.equal(state.descriptionUpdates.length, 0);
+    },
+    { multipart: true, nativeModule: 42, after: lossyMultipart },
+  ));
+
+const commonParameter = {
+  name: "X-Session",
+  defaultEnable: true,
+  type: "string",
+  defaultValue: "{{session}}",
+  schema: { type: "string", default: "{{session}}" },
+};
+for (const [name, overrides] of Object.entries({
+  valid: {},
+  disabled: { common: [{ ...commonParameter, defaultEnable: false }] },
+  required: { common: [{ ...commonParameter, required: true }] },
+  duplicate: { common: [commonParameter, commonParameter] },
+  otherProject: { projectId: 999 },
+  changed: { example: "different" },
+  unexpected: { headerName: "X-Unexpected" },
+  explicit: { explicit: true },
+})) {
+  test(`first endpoint verifies inherited headers against the project: ${name}`, () =>
+    fixture(
+      async (options, state) => {
+        endpointInput(options);
+        if (overrides.explicit)
+          options.spec.paths["/books"].get.parameters = [sharedHeader];
+        const write = sync({
+          ...options,
+          moduleId: "42",
+          includeEndpoints: true,
+          allowWrite: true,
+        });
+        if (name === "valid") {
+          assert.equal((await write).status, "verified");
+          assert.equal(state.bodies[0].options.moduleId, 42);
+          assert.deepEqual(state.exportModules, [42, 42, 42]);
+        } else {
+          await assert.rejects(write, /回读验证失败/);
+          assert.deepEqual(state.exportModules, [42, 42, 42, 42]);
+        }
+        assert.equal(state.imports, 1);
+      },
+      {
+        common: [commonParameter],
+        ...overrides,
+        before(spec) {
+          spec.paths = {};
+        },
+        after(spec) {
+          spec.paths["/books"].get.parameters = [
+            {
+              in: "header",
+              name: overrides.headerName ?? commonParameter.name,
+              description: "",
+              example: overrides.example ?? commonParameter.defaultValue,
+              schema: commonParameter.schema,
+            },
+          ];
+        },
+      },
+    ));
+}

@@ -1,4 +1,4 @@
-/** 每次预览使用本次证据目录；确认后绑定同一项目、基线和实际写入输入。 */
+/** 每次预览使用本次证据目录；确认后绑定同一项目、模块、基线和实际写入输入。 */
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -24,10 +24,9 @@ export function checkPreview(confirmed, data) {
 }
 
 export function savePreview(dir, token, baseline, after) {
-  const { projectId, endpointId, before } = baseline;
-  const identity = endpointId
-    ? `项目 ${projectId} · 接口 ID ${endpointId}`
-    : `项目 ${projectId}`;
+  const { projectId, moduleId, endpointId, before } = baseline;
+  const scope = `项目 ${projectId} · 模块 ${moduleId}`;
+  const identity = endpointId ? `${scope} · 接口 ID ${endpointId}` : scope;
   const previewFile = path.join(dir, "preview.html");
   const html = renderPreview(before, after, {
     token,

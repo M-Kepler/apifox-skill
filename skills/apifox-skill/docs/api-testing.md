@@ -37,7 +37,7 @@
 
 ## 2. 预览和执行
 
-批量入口使用 Node.js 18.3.0 起提供的 `node:util` 中的 `parseArgs`。将上例保存为 `plan.json`，从技能目录运行。省略 `--project-id` 时使用 `APIFOX_PROJECT_ID`，`--environment` 必须唯一匹配环境名称或 ID。预览和执行都会实时读取项目文档与环境。脚本先预检整批计划，再依次发送业务请求。即使只有最后一个步骤的静态配置无效，也不会发送首条业务请求。
+批量入口使用 Node.js 18.3.0 起提供的 `node:util` 中的 `parseArgs`。将上例保存为 `plan.json`，从技能目录运行。省略 `--project-id` 时使用 `APIFOX_PROJECT_ID`，计划涉及非默认模块时传 `--module-id=<id>`，`--environment` 必须唯一匹配环境名称或 ID。仅省略模块参数时选择默认模块。预览和执行都会实时读取模块清单、所选模块的文档与环境。脚本先预检整批计划，再依次发送业务请求。即使只有最后一个步骤的静态配置无效，也不会发送首条业务请求。
 
 ```bash
 node scripts/run-suite.mjs -h
@@ -45,11 +45,13 @@ node scripts/run-suite.mjs --plan plan.json --environment dev --preview
 node scripts/run-suite.mjs --plan plan.json --environment dev --out ./evidence
 ```
 
-纯 `GET`、`HEAD` 计划默认执行，加 `--preview` 则只预览。只要有一条 `POST`、`PUT`、`PATCH` 或 `DELETE`，默认整批预览，包括其中的只读步骤。预览返回 `status=preview`、项目、环境、`previewId` 和 `plan`。每步仅列出 `id`、`method`、`path` 和 `dependsOn`。预览不发送业务请求，也不创建证据目录。
+每份计划使用一个模块和一个服务。默认地址取环境的 `baseUrls.default`，为空时取 `baseUrl`。另一个候选地址取 `baseUrls[模块 ID]`。省略 `--server-id` 时，只有一个地址就用该地址，地址相同则选 `default`。两者不同且均已配置时，预检停止，核对目标后指定 `--server-id=default` 或 `--server-id=<当前模块 ID>`。显式指定的服务没有地址时会报错。预览和执行使用相同的模块及服务参数。
 
-> **NOTICE** 预览标识只用于核对输入，不能代替用户确认。结合本地计划和预览摘要，逐项列出项目、环境、方法与路径、当前状态、拟写入的脱敏数据、影响范围、次数、动态 ID 的来源和清理方式。准备和清理也要纳入计划。按 SKILL.md 的规则交互确认，未确认不写入。
+纯 `GET`、`HEAD` 计划默认执行，加 `--preview` 则只预览。只要有一条 `POST`、`PUT`、`PATCH` 或 `DELETE`，默认整批预览，包括其中的只读步骤。预览返回 `status=preview`、项目、`moduleId`、环境、`serverId`、`previewId` 和 `plan`。每步仅列出 `id`、`method`、`path` 和 `dependsOn`。预览不发送业务请求，也不创建证据目录。
 
-含写请求的计划确认后，沿用同一计划、项目和环境，同时传入 `--allow-write` 与 `--preview-id=本次标识`，移除 `--preview`。纯只读计划不接受写入参数。标识绑定 Apifox 地址、项目 ID、所选环境记录、完整项目契约和计划。标识失效或影响范围变化时重新预览并确认。动态值在运行时才可知，只有获准范围内的资源可用于后续写入。需要确认具体 ID 时拆开计划。业务测试不授权修改 Apifox 定义。
+> **NOTICE** 预览标识只用于核对输入，不能代替用户确认。结合本地计划和预览摘要，逐项列出项目、模块、环境、服务 ID、方法与路径、当前状态、拟写入的脱敏数据、影响范围、次数、动态 ID 的来源和清理方式。准备和清理也要纳入计划。按 SKILL.md 的规则交互确认，未确认不写入。
+
+含写请求的计划确认后，沿用同一计划、项目和环境，同时传入 `--allow-write` 与 `--preview-id=本次标识`，移除 `--preview`。纯只读计划不接受写入参数。标识绑定 Apifox 地址、项目 ID、模块 ID、服务 ID、所选环境记录、模块契约和计划。执行结果、事件起始记录和证据文件均保留模块与服务 ID。标识失效或影响范围变化时重新预览并确认。动态值在运行时才可知，只有获准范围内的资源可用于后续写入。需要确认具体 ID 时拆开计划。业务测试不授权修改 Apifox 定义。
 
 ## 3. 步骤和断言
 

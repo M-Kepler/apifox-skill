@@ -18,9 +18,9 @@ const TMP = mkdtempSync(path.join(os.tmpdir(), "apifox-skill-e2e-"));
 process.env.CLAUDE_SKILL_DIR = TMP;
 
 const { readConfig, checkConfig } = await import("../lib/config.mjs");
-const { exportProjectOpenAPI, getProject, listProjectEnvironments } = await import("../lib/apifox.mjs");
+const { exportProjectOpenAPI, getProject, listProjectEnvironments, listModules, resolveProjectModule, pickModule } = await import("../lib/apifox.mjs");
 const { runRequest } = await import("../lib/request.mjs");
-const { writeProjectCache, readProjectCache, readProjectIndex, hasProjectCache, listCachedProjects } = await import("../lib/cache.mjs");
+const { writeProjectCache, readProjectCache, readProjectIndex, hasProjectCache, listCachedProjects, writeModules, readModules, resolveCachedModule } = await import("../lib/cache.mjs");
 
 function startMockServer() {
   const spec = {
@@ -45,9 +45,10 @@ function startMockServer() {
       },
     },
   };
+  const exportBodies = [];
 
   return new Promise((resolve) => {
-    const server = createServer((req, res) => {
+    const server = createServer(async (req, res) => {
       if (req.url === "/api/v1/projects/111111/environments") {
         const address = server.address();
         res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
@@ -59,12 +60,26 @@ function startMockServer() {
         res.end(JSON.stringify({ success: true, data: { id: 111111, name: "订单系统" } }));
         return;
       }
+      if (req.url === "/api/v1/projects/111111/modules" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
+        res.end(JSON.stringify({
+          success: true,
+          data: [
+            { id: 300368, name: "默认模块", type: "DEFAULT" },
+            { id: 300485, name: "API导入测试", type: "MODULE" },
+          ],
+        }));
+        return;
+      }
       if (req.url === "/users" && (req.method === "GET" || req.method === "POST")) {
         res.writeHead(req.headers["x-api-key"] === "test-secret" ? 200 : 401, { "Content-Type": "application/json", "Connection": "close" });
         res.end(JSON.stringify({ ok: req.headers["x-api-key"] === "test-secret" }));
         return;
       }
       if (req.url?.startsWith("/api/v1/projects/") && req.url?.endsWith("/export-openapi")) {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        exportBodies.push(JSON.parse(body || "{}"));
         res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
         res.end(JSON.stringify(spec));
         return;
@@ -75,7 +90,7 @@ function startMockServer() {
 
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+      resolve({ server, url: `http://127.0.0.1:${addr.port}`, exportBodies });
     });
   });
 }
@@ -122,11 +137,29 @@ try {
   }
 
   // 6. fetch project via mock Apifox API
-  const { server, url } = await startMockServer();
+  const { server, url, exportBodies } = await startMockServer();
+  let modules;
   try {
     process.env.APIFOX_API_BASE_URL = url;
     const spec = await exportProjectOpenAPI({ projectId: "111111", token: "afs-test-token-123" });
     assert.strictEqual(spec.info.title, "Orders API");
+    assert.deepStrictEqual(exportBodies.at(-1), { scope: { type: "ALL" } });
+
+    // 模块导出在请求体携带 moduleId；非数字在本地拒绝
+    await exportProjectOpenAPI({ projectId: "111111", token: "afs-test-token-123", moduleId: "300485" });
+    assert.deepStrictEqual(exportBodies.at(-1), { scope: { type: "ALL" }, moduleId: 300485 });
+    await assert.rejects(() => exportProjectOpenAPI({ projectId: "111111", token: "afs-test-token-123", moduleId: "abc" }), /模块 ID 必须是纯数字/);
+
+    modules = await listModules({ projectId: "111111", token: "afs-test-token-123" });
+    assert.deepStrictEqual(modules, [
+      { id: "300368", name: "默认模块", type: "DEFAULT" },
+      { id: "300485", name: "API导入测试", type: "MODULE" },
+    ]);
+    assert.strictEqual((await resolveProjectModule({ projectId: "111111", token: "afs-test-token-123" })).module.id, "300368");
+    assert.strictEqual((await resolveProjectModule({ projectId: "111111", token: "afs-test-token-123", moduleId: "300485" })).module.name, "API导入测试");
+    await assert.rejects(() => resolveProjectModule({ projectId: "111111", token: "afs-test-token-123", moduleId: "999" }), /模块 999 不存在。可用模块：300368 默认模块\(DEFAULT\)/);
+    assert.throws(() => pickModule(modules, "abc"), /纯数字/);
+    assert.throws(() => pickModule([{ id: "1", name: "x", type: "MODULE" }]), /没有默认模块/);
 
     // 项目名来自项目详情，与 spec 的 info.title（模块名）是两件事
     const detail = await getProject({ projectId: "111111", token: "afs-test-token-123" });
@@ -142,10 +175,14 @@ try {
     const posted = await runRequest({ spec, environments, environmentName: "dev", method: "POST", path: "/users", body: "{}", allowWrite: true });
     assert.strictEqual(posted.status, 200);
 
-    const { metadata } = writeProjectCache("111111", spec, { projectName: detail.name });
+    writeModules("111111", modules);
+    const { metadata } = writeProjectCache("111111", "300368", spec, { projectName: detail.name, moduleName: "默认模块" });
     assert.strictEqual(metadata.projectName, "订单系统");
+    assert.strictEqual(metadata.moduleId, "300368");
+    assert.strictEqual(metadata.moduleName, "默认模块");
     assert.strictEqual(metadata.moduleTitle, "Orders API");
     assert.strictEqual(metadata.pathCount, 2);
+    assert.strictEqual(metadata.operationCount, 3);
   } finally {
     server.close();
     delete process.env.APIFOX_API_BASE_URL;
@@ -153,15 +190,22 @@ try {
 
   // 6. read cached project
   {
-    assert(hasProjectCache("111111"));
-    const cached = readProjectCache("111111");
+    assert(hasProjectCache("111111", "300368"));
+    assert(!hasProjectCache("111111", "300485"));
+    assert.deepStrictEqual(readModules("111111").map((m) => m.id), ["300368", "300485"]);
+    assert.deepStrictEqual(resolveCachedModule("111111"), { id: "300368", name: "默认模块" });
+    assert.deepStrictEqual(resolveCachedModule("111111", "300368"), { id: "300368", name: "默认模块" });
+    assert.throws(() => resolveCachedModule("111111", "999"), /模块 999 不存在。可用模块：300368/);
+    assert.throws(() => resolveCachedModule("111111", "300485"), /模块 300485 尚未拉取/);
+    assert.throws(() => resolveCachedModule("111111", "abc"), /纯数字/);
+    const cached = readProjectCache("111111", "300368");
     assert.strictEqual(cached.info.title, "Orders API");
     assert(cached.paths["/users"]);
   }
 
   // 7. read index
   {
-    const index = readProjectIndex("111111");
+    const index = readProjectIndex("111111", "300368");
     assert.strictEqual(index.title, "Orders API");
     assert(index.paths.some((p) => p.path === "/users"));
     assert(index.schemas.length === 0);

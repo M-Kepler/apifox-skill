@@ -1,6 +1,10 @@
 // 某些私有部署导出 multipart 时会丢失表单说明和具名示例。只在实际回读出现缺项时补写。
 import { isDeepStrictEqual as equal } from "node:util";
-import { getProjectEndpoint, updateProjectEndpoint } from "./apifox.mjs";
+import {
+  exportedEndpointId,
+  getProjectEndpoint,
+  updateProjectEndpoint,
+} from "./apifox.mjs";
 
 const mediaType = "multipart/form-data";
 const start = "<!-- apifox-skill:multipart:start -->";
@@ -154,15 +158,12 @@ export function planMultipart(expected, actual, projectId, method, url) {
       );
     },
   );
-  const match = /\/project\/(\d+)\/apis\/api-(\d+)-run$/.exec(
-    actual["x-run-in-apifox"] ?? "",
-  );
-  if (!match || match[1] !== String(projectId))
-    throw new Error("multipart 回读缺少同项目接口 ID");
+  const endpointId = exportedEndpointId(actual, projectId);
+  if (!endpointId) throw new Error("multipart 回读缺少同项目接口 ID");
   return {
     method,
     url,
-    endpointId: match[2],
+    endpointId,
     description,
     placeholders,
     omitted,
@@ -176,6 +177,7 @@ export async function repairMultipart(connection, plan, operation, save) {
   if (
     String(before?.id) !== plan.endpointId ||
     String(before.projectId) !== String(connection.projectId) ||
+    String(before.moduleId) !== connection.moduleId ||
     before.method?.toLowerCase() !== plan.method ||
     before.path !== plan.url ||
     (before.description ?? "") !== (operation.description ?? "")

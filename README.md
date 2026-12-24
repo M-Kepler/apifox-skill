@@ -7,7 +7,7 @@
 - **连接配置**：从进程环境读取 API 密钥、Apifox Open API 基址和默认项目 ID，缺失的值从技能目录的 `.env` 补充
 - **任意终端**：通过 `npx skills add` 安装后，在 AI 终端的进程环境中设置相同变量
 - **斜杠命令驱动**：用户输入 `/apifox-skill`，AI 自动检查配置、拉取、读取
-- **本地缓存**：接口文档拉取后缓存在 `data/cache/`，避免重复请求
+- **本地缓存**：`fetch-project.mjs` 每次联网拉取一个模块，`read-project.mjs` 从本地缓存读取
 - **差异预览**：导入模型、接口或删除接口前，Agent 读取远端定义，生成可离线查看的双栏 HTML，展示影响并询问是否执行。比较两份本地 JSON 快照无需连接 Apifox。[预览与确认流程](skills/apifox-skill/README.md#离线-diff)
 - **接口调用**：使用指定 Apifox 环境调用文档中的接口，返回状态码和响应；默认只允许只读方法
 - **安全**：密钥不写入仓库文件，缓存已加入 `.gitignore`
@@ -75,7 +75,7 @@ afxp_xxxxxxxxxxxxxxxxxxxx
 
 ### 3. 设置环境变量
 
-设置 `APIFOX_API_KEY` 和默认项目 `APIFOX_PROJECT_ID`，私有化部署再设置 `APIFOX_API_BASE_URL`。变量名和占位示例见 [`.env.example`](skills/apifox-skill/.env.example)。在仓库根目录运行 `node skills/apifox-skill/scripts/read-config.mjs` 可检查默认配置。导入和删除命令也可直接传入 `--project-id` 指定项目。
+设置 `APIFOX_API_KEY` 和默认项目 `APIFOX_PROJECT_ID`，私有化部署再设置 `APIFOX_API_BASE_URL`。变量名和占位示例见 [`.env.example`](skills/apifox-skill/.env.example)。在仓库根目录运行 `node skills/apifox-skill/scripts/read-config.mjs` 可检查默认配置。导入和删除命令也可直接传入 `--project-id` 指定项目。读取、调用、导入、删除和文档链接核验均可传 `--module-id`，省略时使用默认模块。查看整个项目时，先列出模块，再逐个拉取并汇总。
 
 ## 快速开始
 
@@ -86,6 +86,20 @@ afxp_xxxxxxxxxxxxxxxxxxxx
 ```
 
 AI 会自动拉取、读取接口文档，然后生成代码。
+
+### 按模块读取文档
+
+在仓库根目录运行以下命令。将示例中的项目 ID、模块 ID、目录和标签替换为实际值。
+
+```bash
+node skills/apifox-skill/scripts/fetch-project.mjs --project-id=345162 --modules
+node skills/apifox-skill/scripts/fetch-project.mjs --project-id=345162 --module-id=300368
+node skills/apifox-skill/scripts/read-project.mjs --project-id=345162 --module-id=300368 --index --folder=阅读器 --tag=字体包管理
+```
+
+`--modules` 只查询清单。省略 `--module-id` 时选择默认模块，显式空值会报错。索引中 `pathCount` 统计路径，`operationCount` 统计 HTTP 接口。详见[模块与缓存](skills/apifox-skill/README.md#模块与缓存)。
+
+导入、删除和发布页核验示例见[技能说明](skills/apifox-skill/README.md)。预览和写入必须选择同一模块，切换模块后需重新预览并确认。
 
 ### 私有化部署
 
@@ -99,7 +113,9 @@ AI 会自动拉取、读取接口文档，然后生成代码。
 node skills/apifox-skill/scripts/run-request.mjs --project-id=345162 --environment="Jason.Huang 开发环境" --method=GET --path=/ugreen/v1/ebook/fonts
 ```
 
-命令每次实时读取 OpenAPI 和环境配置，仅允许调用文档中定义的方法和路径。`GET`、`HEAD` 可直接调用；`POST`、`PUT`、`PATCH`、`DELETE` 还需显式传入 `--allow-write`。路径参数可用 `--path-param=book_id=123`，查询参数可重复使用 `--query=name=value`，JSON 请求体从 `--body-file=body.json` 读取。非文本响应不会在终端输出字节内容。
+单次调用和批量测试都会实时读取模块清单、所选模块的 OpenAPI 和环境配置。若默认地址和模块 ID 对应的服务地址均已配置且不同，核对目标后传 `--server-id=default` 或 `--server-id=<当前模块 ID>`。
+
+只能调用所选模块文档中定义的方法和路径。`GET`、`HEAD` 可直接调用；`POST`、`PUT`、`PATCH`、`DELETE` 还需显式传入 `--allow-write`。路径参数可用 `--path-param=book_id=123`，查询参数可重复使用 `--query=name=value`，JSON 请求体从 `--body-file=body.json` 读取。非文本响应不会在终端输出字节内容。
 
 在 Windows Git Bash 下，`--path=/...` 可能被 MSYS 改写；可在命令前加 `MSYS_NO_PATHCONV=1`。
 
@@ -111,7 +127,7 @@ node skills/apifox-skill/scripts/run-request.mjs --project-id=345162 --environme
 node skills/apifox-skill/scripts/run-suite.mjs --plan plan.json --environment dev --preview
 ```
 
-预览会读取项目文档和环境，不发送业务请求。纯只读计划去掉 `--preview` 后按序执行。含写操作时默认整批预览，用户确认后去掉 `--preview`，同时传入 `--allow-write` 和匹配的 `--preview-id`。请区分预览与实际通过，两者退出码均为 0。
+预览会读取项目文档和环境，不发送业务请求。纯只读计划去掉 `--preview` 后按序执行。含写操作时默认整批预览，用户确认后去掉 `--preview`，同时传入 `--allow-write` 和匹配的 `--preview-id`。切换模块或服务后需要重新预览和确认。请区分预览与实际通过，两者退出码均为 0。
 
 批量脚本支持响应断言和步骤间传值。执行结束后按 `evidenceFile` 查看逐步结果，`failed` 或 `blocked` 时也会返回证据路径。分享前复核脱敏，不要提交本地计划或执行证据。
 
@@ -158,6 +174,7 @@ apifox-skill/
             │   ├── diff/           # 通用 JSON 比较与离线 HTML 渲染
             │   ├── openapi-diff.mjs # 按模型、接口和引用关系组织变更
             │   ├── openapi-refs.mjs # 导入与预览共用的引用规则
+            │   ├── filter.mjs      # 按 Apifox 目录与标签筛选接口
             │   ├── preview.mjs     # 保存预览和核对预览标识
             │   ├── config.mjs      # 环境变量读取与校验
             │   ├── apifox.mjs      # Apifox Open API 客户端
@@ -169,6 +186,8 @@ apifox-skill/
             │   └── cache.mjs       # 本地缓存管理
             └── test/
                 ├── diff.test.mjs   # 离线预览测试
+                ├── module.test.mjs # 模块选择、服务地址与预览标识
+                ├── read-project.test.mjs # 模块缓存、目录与标签筛选
                 ├── suite.test.mjs  # 批量计划及文档示例回归
                 └── e2e.mjs         # 端到端测试
 ```

@@ -9,6 +9,7 @@ function parseArgs(argv) {
   const args = { schemaNames: [] };
   const flags = {
     "--project-id": "projectId",
+    "--module-id": "moduleId",
     "--input": "input",
     "--work-dir": "workDir",
     "--schema": "schemaNames",
@@ -41,6 +42,8 @@ function parseArgs(argv) {
     }
     const key = flags[flag];
     if (!key) throw new Error(`未知参数：${flag}`);
+    if (key === "moduleId" && args.moduleId !== undefined)
+      throw new Error("--module-id 重复");
     const value = inline ?? argv[++i];
     if (!value || value.startsWith("--")) throw new Error(`${flag} 缺少值`);
     if (key === "schemaNames") args.schemaNames.push(value);
@@ -57,6 +60,7 @@ Usage:
   node scripts/import-openapi.mjs --project-id=123 --input=models.openapi.json --allow-write --preview-id=PREVIEW_ID
 
 Options:
+  --module-id=<id>            纯数字模块 ID，省略时选择 DEFAULT，预览与写入须一致
   --project-id=<id>           项目 ID，默认使用 APIFOX_PROJECT_ID
   --input=<file>              本地 OpenAPI 3 JSON；保留线上模型名称、title 和目录
   --schema=<name>             只选指定模型，可重复；自动包含引用依赖，默认所有模型
@@ -74,6 +78,7 @@ Options:
 连接配置先读取 APIFOX_API_KEY、APIFOX_PROJECT_ID、APIFOX_API_BASE_URL 环境变量，缺失时读取技能目录的 .env；不接受命令行 token。
 目录优先级：--work-dir > APIFOX_WORK_DIR > AI_WORKDIR/skill/apifox-skill > 技能根目录/.output。
 导入路径 /v1/projects/{id}/import-openapi，导出路径沿用 /api/v1/.../export-openapi。
+导入 options.moduleId、备份和回读使用同一模块，未知 ID 列出可用模块。
 不跟随导入重定向，不重试写请求，不删除未包含资源。统计和回读均通过才报告 verified。
 私有部署遗漏 multipart 说明或具名示例时，按接口 ID 补写并验证，报告 multipart[].omitted。
 已确认的多 Content-Type 合并差异按原生 additionalContent 修复，报告 multiContent；未知差异停止。

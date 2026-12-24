@@ -6,6 +6,8 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { SKILL_ROOT, envValue } from "./config.mjs";
 import {
   exportProjectOpenAPI,
+  exportedEndpointId,
+  resolveProjectModule,
   getProjectEndpoint,
   deleteProjectEndpointById,
 } from "./apifox.mjs";
@@ -43,7 +45,7 @@ function protectEvidenceDir(dir) {
     throw new Error("Windows 备份目录权限不符合仅当前用户可访问，已停止备份和删除");
 }
 
-function verifyIdentity(result, projectId, endpointId, method, url) {
+function verifyIdentity(result, { projectId, moduleId, endpointId }, method, url) {
   const data = result?.data;
   if (
     !data ||
@@ -51,16 +53,17 @@ function verifyIdentity(result, projectId, endpointId, method, url) {
     Array.isArray(data) ||
     String(data.id) !== String(endpointId) ||
     String(data.projectId) !== String(projectId) ||
+    String(data.moduleId) !== moduleId ||
     typeof data.method !== "string" ||
     data.method.toLowerCase() !== method ||
     data.path !== url
   )
     throw new Error(
-      "接口身份不符：请核对 endpointId、projectId、Method 和 Path",
+      "接口身份不符：请核对 endpointId、projectId、moduleId、Method 和 Path",
     );
 }
 
-function expectedProject(before, method, url) {
+function expectedProject(before, { projectId, endpointId }, method, url) {
   if (
     !before ||
     !/^3\./.test(before.openapi) ||
@@ -70,6 +73,9 @@ function expectedProject(before, method, url) {
     !Object.hasOwn(before.paths[url] ?? {}, method)
   )
     throw new Error("导出中目标接口不存在或项目格式不符，停止删除");
+  const exportedId = exportedEndpointId(before.paths[url][method], projectId);
+  if (exportedId !== undefined && exportedId !== String(endpointId))
+    throw new Error("模块导出中的接口 ID 与目标不符，停止删除");
   const expected = structuredClone(before);
   delete expected.paths[url][method];
   if (!Object.keys(expected.paths[url]).length) delete expected.paths[url];
@@ -78,6 +84,7 @@ function expectedProject(before, method, url) {
 
 export async function deleteProjectEndpoint({
   projectId,
+  moduleId,
   endpointId,
   expectedMethod,
   expectedPath,
@@ -96,6 +103,8 @@ export async function deleteProjectEndpoint({
   if (typeof expectedPath !== "string" || !expectedPath.startsWith("/"))
     throw new Error("expectedPath 必须是以 / 开头的接口路径");
   if (typeof token !== "string" || !token) throw new Error("缺少 Apifox token");
+  const { module } = await resolveProjectModule({ projectId, token, baseUrl, moduleId });
+  moduleId = module.id;
   const root =
     workDir ||
     envValue("APIFOX_WORK_DIR") ||
@@ -112,36 +121,37 @@ export async function deleteProjectEndpoint({
       `${redact(JSON.stringify(data, null, 2))}\n`,
       { mode: 0o600 },
     );
-  const options = { projectId, endpointId, token, baseUrl };
+  const options = { projectId, moduleId, endpointId, token, baseUrl };
   const read = () => exportProjectOpenAPI(options);
   let deleteStarted = false;
   try {
     const full = await getProjectEndpoint(options);
     save("endpoint-before.json", full);
-    verifyIdentity(full, projectId, endpointId, method, expectedPath);
+    verifyIdentity(full, options, method, expectedPath);
     const before = await read();
     save("before.json", before);
-    const expected = expectedProject(before, method, expectedPath);
+    const expected = expectedProject(before, options, method, expectedPath);
     const plan = {
       endpointId,
       projectId,
+      moduleId,
       method: method.toUpperCase(),
       path: expectedPath,
       folderId: full.data.folderId,
     };
     save("plan.json", plan);
-    const baseline = { projectId, baseUrl, before, endpointId, detail: full.data };
+    const baseline = { projectId, moduleId, baseUrl, before, endpointId, detail: full.data };
     if (!allowWrite) {
       const preview = savePreview(dir, token, baseline, expected);
-      return { status: "preview", workDir: dir, plan, ...preview };
+      return { status: "preview", workDir: dir, moduleId, plan, ...preview };
     }
     checkPreview(previewId, baseline);
     const latest = await getProjectEndpoint(options);
-    verifyIdentity(latest, projectId, endpointId, method, expectedPath);
+    verifyIdentity(latest, options, method, expectedPath);
     if (!equal(full.data, latest.data))
       throw new Error("写入前检测到接口变更，请重新预览");
     if (!equal(before, await read()))
-      throw new Error("写入前检测到项目变更，请重新预览");
+      throw new Error("写入前检测到模块变更，请重新预览");
     deleteStarted = true;
     const result = await deleteProjectEndpointById(options);
     save("delete-result.json", result);
@@ -158,7 +168,7 @@ export async function deleteProjectEndpoint({
       throw new Error(
         "删除后回读验证失败：目标未删除或非目标接口、模型、项目字段发生变更",
       );
-    const report = { status: "verified", workDir: dir, plan };
+    const report = { status: "verified", workDir: dir, moduleId, plan };
     save("report.json", report);
     return report;
   } catch (error) {
@@ -176,7 +186,7 @@ export async function deleteProjectEndpoint({
         });
       }
     }
-    save("error.json", { message: redact(error.message), deleteStarted });
+    save("error.json", { moduleId, message: redact(error.message), deleteStarted });
     throw new Error(`${redact(error.message)}；证据目录：${dir}`);
   }
 }

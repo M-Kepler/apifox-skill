@@ -1,4 +1,4 @@
-import { isWrite, selectEnvironment, sendRequest } from "./request.mjs";
+import { isWrite, selectEnvironment, selectServer, sendRequest } from "./request.mjs";
 import { buildStep, compilePlan } from "./suite-plan.mjs";
 import { readValue, checkResponse } from "./suite-checks.mjs";
 import {
@@ -99,6 +99,8 @@ async function execute(step, state) {
 export async function runSuite({
   plan,
   config,
+  moduleId,
+  serverId,
   spec,
   environments,
   environmentName,
@@ -108,7 +110,10 @@ export async function runSuite({
   out,
 }) {
   const environment = selectEnvironment(environments, environmentName);
+  const server = selectServer(environment, moduleId, serverId);
   const context = {
+    moduleId,
+    serverId: server.id,
     spec,
     environments: [environment],
     environmentName,
@@ -117,6 +122,8 @@ export async function runSuite({
   const compiled = compilePlan(plan, context, config);
   const metadata = {
     projectId: config.projectId,
+    moduleId,
+    serverId: server.id,
     environment: environment.name,
     environmentId: environment.id,
     previewId: compiled.previewId,
